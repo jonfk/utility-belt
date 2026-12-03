@@ -1,0 +1,358 @@
+//! Pure logic: which posts fall in the requested range, and which files each
+//! post turns into. No I/O happens here.
+
+use anyhow::{Context, Result};
+use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
+
+use crate::feed::{Attachment, Post};
+
+/// Day folders and file names use this zone, regardless of where the tool runs.
+pub const ZONE: &str = "America/Montreal";
+
+pub fn zone() -> TimeZone {
+    // The tzdb is bundled into the binary (jiff `tzdb-bundle-always`), so this
+    // lookup cannot depend on the host's zoneinfo.
+    TimeZone::get(ZONE).expect("bundled tzdb contains America/Montreal")
+}
+
+/// Inclusive range of local dates. `None` on either side means unbounded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DateRange {
+    pub since: Option<Date>,
+    pub until: Option<Date>,
+}
+
+impl DateRange {
+    /// Range covering `today` and the `days - 1` days before it.
+    pub fn last_days(today: Date, days: u32) -> Result<Self> {
+        anyhow::ensure!(days >= 1, "--days must be at least 1");
+        let since = today
+            .checked_sub((i64::from(days) - 1).days())
+            .context("--days goes too far back")?;
+        Ok(Self {
+            since: Some(since),
+            until: None,
+        })
+    }
+
+    pub fn contains(&self, day: Date) -> bool {
+        self.since.is_none_or(|s| day >= s) && self.until.is_none_or(|u| day <= u)
+    }
+
+    /// The `before=` cursor for the first feed page: the start of the day
+    /// after `until`, so the newest post returned is on or before `until`.
+    pub fn first_page_before(&self, tz: &TimeZone) -> Result<Option<Timestamp>> {
+        let Some(until) = self.until else {
+            return Ok(None);
+        };
+        let next_day = until.tomorrow().context("--until is out of range")?;
+        let start = next_day
+            .to_zoned_datetime(tz.clone())
+            .context("cannot resolve start of day")?;
+        Ok(Some(start.timestamp()))
+    }
+}
+
+/// Result of looking at one feed page.
+#[derive(Debug)]
+pub struct PageSelection {
+    /// Posts on this page that fall in the range.
+    pub posts: Vec<Post>,
+    /// True once the page reached posts older than `since`; no need to fetch
+    /// further pages because the feed is newest-first.
+    pub reached_end: bool,
+}
+
+pub fn select_page(items: Vec<Post>, range: &DateRange, tz: &TimeZone) -> PageSelection {
+    let mut reached_end = false;
+    let mut posts = Vec::new();
+    for post in items {
+        let day = local(post.time, tz).date();
+        if range.since.is_some_and(|s| day < s) {
+            reached_end = true;
+            continue;
+        }
+        if range.contains(day) {
+            posts.push(post);
+        }
+    }
+    PageSelection { posts, reached_end }
+}
+
+/// Everything needed to write one post to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostPlan {
+    pub id: String,
+    pub time: Timestamp,
+    /// Local date, used as the `YYYY-MM-DD` folder name.
+    pub day: Date,
+    /// `HHMMSS` in local time; prefix of every file belonging to the post.
+    pub stem: String,
+    pub markdown: String,
+    pub media: Vec<MediaPlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaPlan {
+    pub file_name: String,
+    pub url: String,
+}
+
+impl PostPlan {
+    pub fn day_dir(&self) -> String {
+        self.day.to_string()
+    }
+
+    pub fn markdown_file_name(&self) -> String {
+        format!("{}.md", self.stem)
+    }
+}
+
+pub fn plan_post(post: &Post, tz: &TimeZone) -> PostPlan {
+    let zoned = local(post.time, tz);
+    let stem = zoned.strftime("%H%M%S").to_string();
+    let media: Vec<(MediaPlan, &Attachment)> = post
+        .contents
+        .attachments
+        .iter()
+        .enumerate()
+        .map(|(i, att)| {
+            let plan = MediaPlan {
+                file_name: format!("{stem}_{:02}.{}", i + 1, extension(att)),
+                url: att.path.clone(),
+            };
+            (plan, att)
+        })
+        .collect();
+    let markdown = render_markdown(post, &zoned, &media);
+    PostPlan {
+        id: post.id.clone(),
+        time: post.time,
+        day: zoned.date(),
+        stem,
+        markdown,
+        media: media.into_iter().map(|(plan, _)| plan).collect(),
+    }
+}
+
+fn local(time: Timestamp, tz: &TimeZone) -> ZonedDateTime {
+    time.to_zoned_datetime(tz.clone())
+}
+
+/// File extension, from the content type, then the URL, then the attachment type.
+fn extension(att: &Attachment) -> String {
+    let from_content_type = att.content_type.as_deref().and_then(|ct| {
+        Some(match ct.to_ascii_lowercase().as_str() {
+            "image/jpeg" | "image/jpg" => "jpg",
+            "image/png" => "png",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            "image/heic" => "heic",
+            "video/mp4" => "mp4",
+            "video/quicktime" => "mov",
+            "application/pdf" => "pdf",
+            _ => return None,
+        })
+    });
+    if let Some(ext) = from_content_type {
+        return ext.to_string();
+    }
+    if let Some(ext) = url_extension(&att.path) {
+        return ext;
+    }
+    match att.kind.as_str() {
+        "photo" => "jpg",
+        "video" => "mp4",
+        _ => "bin",
+    }
+    .to_string()
+}
+
+fn url_extension(url: &str) -> Option<String> {
+    let path = url.split(['?', '#']).next()?;
+    let last = path.rsplit('/').next()?;
+    let (_, ext) = last.rsplit_once('.')?;
+    let valid = !ext.is_empty() && ext.len() <= 5 && ext.chars().all(|c| c.is_ascii_alphanumeric());
+    valid.then(|| ext.to_ascii_lowercase())
+}
+
+fn render_markdown(
+    post: &Post,
+    zoned: &ZonedDateTime,
+    media: &[(MediaPlan, &Attachment)],
+) -> String {
+    let mut heading = vec![zoned.strftime("%Y-%m-%d %H:%M").to_string()];
+    let sender = post.sender_name.as_deref().or(post.header_text.as_deref());
+    heading.extend(nonempty(sender).map(str::to_string));
+    heading.extend(nonempty(post.header_subtext.as_deref()).map(str::to_string));
+
+    let mut out = format!("# {}\n\n", heading.join(" · "));
+    if post.private {
+        out.push_str("_Private post_\n\n");
+    }
+    if let Some(body) = nonempty(post.contents.body.as_deref()) {
+        out.push_str(body.trim_end());
+        out.push_str("\n\n");
+    }
+    for (plan, att) in media {
+        let line = match att.kind.as_str() {
+            "photo" => format!("![]({})", plan.file_name),
+            kind => format!("[{kind}]({})", plan.file_name),
+        };
+        out.push_str(&line);
+        out.push_str("\n\n");
+    }
+    let trimmed = out.trim_end().len();
+    out.truncate(trimmed);
+    out.push('\n');
+    out
+}
+
+fn nonempty(s: Option<&str>) -> Option<&str> {
+    s.filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feed::FeedPage;
+    use jiff::civil::date;
+
+    const FIXTURE: &str = include_str!("../tests/fixtures/feed_page.json");
+
+    fn fixture() -> FeedPage {
+        serde_json::from_str(FIXTURE).expect("fixture parses")
+    }
+
+    fn post(id: &str) -> Post {
+        fixture()
+            .items
+            .into_iter()
+            .find(|p| p.id == id)
+            .expect("post in fixture")
+    }
+
+    #[test]
+    fn fixture_parses_and_ignores_unknown_fields() {
+        let page = fixture();
+        assert_eq!(page.items.len(), 4);
+        assert!(page.links.next.is_some());
+    }
+
+    #[test]
+    fn missing_required_field_fails_loudly() {
+        let json = r#"{"_items":[{"_id":"x","contents":{}}],"_links":{}}"#;
+        let err = serde_json::from_str::<FeedPage>(json).unwrap_err();
+        assert!(err.to_string().contains("time"), "{err}");
+    }
+
+    #[test]
+    fn day_and_stem_use_montreal_time() {
+        // 2026-12-04T03:30:15Z is 22:30:15 on Dec 3 in Montreal (UTC-5).
+        let plan = plan_post(&post("evening"), &zone());
+        assert_eq!(plan.day_dir(), "2026-12-03");
+        assert_eq!(plan.stem, "223015");
+        assert_eq!(plan.markdown_file_name(), "223015.md");
+    }
+
+    #[test]
+    fn media_are_named_by_position_with_extension_fallbacks() {
+        let plan = plan_post(&post("photos"), &zone());
+        let names: Vec<_> = plan.media.iter().map(|m| m.file_name.as_str()).collect();
+        // jpeg content type, missing content type (URL .jpg), video/mp4,
+        // missing content type and no URL extension (falls back to type).
+        assert_eq!(
+            names,
+            [
+                "143559_01.jpg",
+                "143559_02.jpg",
+                "143559_03.mp4",
+                "143559_04.mp4"
+            ]
+        );
+        assert!(plan.media[0].url.contains("Signature="));
+    }
+
+    #[test]
+    fn markdown_for_post_with_media() {
+        let plan = plan_post(&post("photos"), &zone());
+        assert_eq!(
+            plan.markdown,
+            "# 2026-12-03 14:35 · Ms. Teacher · Robins\n\
+             \n\
+             What a day!\n\
+             Have a good afternoon!\n\
+             \n\
+             ![](143559_01.jpg)\n\
+             \n\
+             ![](143559_02.jpg)\n\
+             \n\
+             [video](143559_03.mp4)\n\
+             \n\
+             [video](143559_04.mp4)\n"
+        );
+    }
+
+    #[test]
+    fn markdown_for_private_text_only_post() {
+        let plan = plan_post(&post("private"), &zone());
+        assert!(plan.media.is_empty());
+        assert_eq!(
+            plan.markdown,
+            "# 2026-08-27 14:09 · Ms. Teacher · Ducklings\n\
+             \n\
+             _Private post_\n\
+             \n\
+             A note about your child.\n"
+        );
+    }
+
+    #[test]
+    fn markdown_for_media_only_post_falls_back_to_header_text() {
+        let plan = plan_post(&post("evening"), &zone());
+        assert_eq!(
+            plan.markdown,
+            "# 2026-12-03 22:30 · School Event · Daycare\n\n![](223015_01.png)\n"
+        );
+    }
+
+    #[test]
+    fn last_days_includes_today() {
+        let range = DateRange::last_days(date(2026, 12, 3), 7).unwrap();
+        assert_eq!(range.since, Some(date(2026, 11, 27)));
+        assert_eq!(range.until, None);
+        assert!(DateRange::last_days(date(2026, 12, 3), 0).is_err());
+    }
+
+    #[test]
+    fn first_page_before_is_start_of_next_local_day() {
+        let range = DateRange {
+            since: None,
+            until: Some(date(2026, 12, 3)),
+        };
+        let before = range.first_page_before(&zone()).unwrap().unwrap();
+        assert_eq!(before.to_string(), "2026-12-04T05:00:00Z");
+        assert_eq!(
+            DateRange::default().first_page_before(&zone()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn select_page_filters_and_detects_end() {
+        let tz = zone();
+        let range = DateRange {
+            since: Some(date(2026, 12, 3)),
+            until: Some(date(2026, 12, 3)),
+        };
+        let sel = select_page(fixture().items, &range, &tz);
+        let ids: Vec<_> = sel.posts.iter().map(|p| p.id.as_str()).collect();
+        // "late" is on Dec 4 local; "private" is older than since.
+        assert_eq!(ids, ["evening", "photos"]);
+        assert!(sel.reached_end);
+
+        let sel = select_page(fixture().items, &DateRange::default(), &tz);
+        assert_eq!(sel.posts.len(), 4);
+        assert!(!sel.reached_end);
+    }
+}

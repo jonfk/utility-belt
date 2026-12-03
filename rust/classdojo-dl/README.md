@@ -1,0 +1,75 @@
+# classdojo-dl
+
+Archives ClassDojo story posts (text, photos and videos) into one folder per day.
+
+```
+classdojo-dl [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--days N] [--dry-run] [-v|-q] [--session-file PATH] <DIR>
+```
+
+Install with `just install-classdojo-dl`.
+
+## Output
+
+```
+DIR/
+  2026-12-03/
+    143559.md        # the post: time, sender, class, text, embedded media
+    143559_01.jpg
+    143559_02.jpg
+    143559_03.mp4
+```
+
+- Dates and times are in `America/Montreal`, wherever the tool runs. The
+  time zone database is compiled into the binary.
+- Each post is named by its local time (`HHMMSS`). Its media files are
+  numbered in the order they appear in the post.
+- Every file's modified time is set to the post's time.
+
+## Repeat runs
+
+- Each run walks the requested date range and skips media files that already
+  exist. Nothing is ever deleted.
+- A post's `.md` file is rewritten when the teacher edits the post.
+- With no date flags, the whole history is fetched. `--days 7` covers today
+  and the 6 days before it, which suits cron.
+- Known limitation: if a teacher inserts a photo in the middle of an old
+  post, the new photo is not downloaded and the last photo is saved twice.
+
+## Login
+
+- Credentials come from `CLASSDOJO_EMAIL` and `CLASSDOJO_PASSWORD`. In a
+  terminal, it prompts for anything missing.
+- ClassDojo emails you on every login, so the session cookies are cached in
+  `$XDG_STATE_HOME/classdojo-dl/session.json` (default
+  `~/.local/state/classdojo-dl/session.json`, mode 0600). The tool logs in
+  again only when the cached session is rejected.
+- If ClassDojo asks for a one-time code, run the tool once in a terminal to
+  enter it. Cron runs then reuse the cached session.
+
+## Exit codes
+
+| Code | Meaning |
+| ---- | ------- |
+| 0 | Success |
+| 1 | Some media files failed to download (listed on stderr) |
+| 2 | Login failed, unexpected API response, or another fatal error |
+
+By default it prints one summary line. `-v` adds one line per file, and `-q`
+prints only errors.
+
+## How it talks to ClassDojo
+
+ClassDojo has no public API. This uses the same endpoints as the parent web
+app at home.classdojo.com:
+
+- `POST /api/session?duration=long` with `{login, password}` (plus `code`
+  when a one-time code is required) to log in.
+- `GET /api/session` to check whether the cached session is still valid.
+- `GET /api/storyFeed?includePrivate=true[&before=<timestamp>]`, which returns
+  posts newest first and pages backwards through `_links.next.href`.
+
+Photo and video URLs in the feed are signed CloudFront links that expire
+after about a day, so media is downloaded in the same run that reads the
+feed. If ClassDojo changes the response shape in a way that removes fields
+the tool needs, the run fails with exit code 2 instead of silently saving
+less.
