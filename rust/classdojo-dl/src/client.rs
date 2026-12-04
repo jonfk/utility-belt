@@ -1,0 +1,276 @@
+//! HTTP access to home.classdojo.com: session handling and the story feed.
+
+use std::{
+    fs,
+    io::{BufReader, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::StatusCode;
+use reqwest_cookie_store::{CookieStore, CookieStoreMutex};
+use serde::Deserialize;
+use serde_json::json;
+use url::Url;
+
+use crate::{
+    feed::FeedPage,
+    plan::{self, DateRange, PageSelection},
+};
+
+const BASE: &str = "https://home.classdojo.com";
+const USER_AGENT: &str = concat!("classdojo-dl/", env!("CARGO_PKG_VERSION"));
+
+pub struct Credentials {
+    pub email: String,
+    pub password: String,
+}
+
+/// Asks the person for things only they know; errors when it cannot ask.
+pub trait Prompter {
+    fn credentials(&self) -> Result<Credentials>;
+    fn one_time_code(&self) -> Result<String>;
+}
+
+pub struct Client {
+    http: reqwest::Client,
+    jar: Arc<CookieStoreMutex>,
+    session_file: PathBuf,
+}
+
+impl Client {
+    /// Builds a client whose cookie jar is loaded from `session_file`, if any.
+    pub fn new(session_file: PathBuf) -> Result<Self> {
+        let store = load_cookies(&session_file)?;
+        let jar = Arc::new(CookieStoreMutex::new(store));
+        let http = reqwest::Client::builder()
+            .user_agent(USER_AGENT)
+            .cookie_provider(jar.clone())
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(60))
+            .build()
+            .context("building HTTP client")?;
+        Ok(Self {
+            http,
+            jar,
+            session_file,
+        })
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// Reuses the cached session when ClassDojo still accepts it; otherwise
+    /// logs in (which makes ClassDojo send a login email). Returns whether a
+    /// fresh login happened.
+    pub async fn ensure_session(&self, prompter: &dyn Prompter) -> Result<bool> {
+        if self.session_is_valid().await? {
+            return Ok(false);
+        }
+        let creds = prompter.credentials()?;
+        self.login(&creds, prompter).await?;
+        self.save_session()?;
+        Ok(true)
+    }
+
+    async fn session_is_valid(&self) -> Result<bool> {
+        let resp = self
+            .http
+            .get(format!("{BASE}/api/session"))
+            .send()
+            .await
+            .context("checking ClassDojo session")?;
+        match resp.status() {
+            s if s.is_success() => {
+                let body: serde_json::Value =
+                    resp.json().await.context("reading /api/session response")?;
+                Ok(body.get("parent").is_some_and(|p| !p.is_null()))
+            }
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Ok(false),
+            s => bail!("checking ClassDojo session failed: HTTP {s}"),
+        }
+    }
+
+    async fn login(&self, creds: &Credentials, prompter: &dyn Prompter) -> Result<()> {
+        let body = json!({ "login": creds.email, "password": creds.password });
+        let err = match self.post_session(&body).await? {
+            None => return Ok(()),
+            Some(err) => err,
+        };
+        if !err
+            .code
+            .as_deref()
+            .is_some_and(|c| c.starts_with("ERR_MUST_USE_OTC"))
+        {
+            bail!("ClassDojo login failed: {}", err.describe());
+        }
+        let code = prompter
+            .one_time_code()
+            .context("ClassDojo asked for a one-time login code")?;
+        let body = json!({ "login": creds.email, "password": creds.password, "code": code });
+        match self.post_session(&body).await? {
+            None => Ok(()),
+            Some(err) => bail!("ClassDojo login failed: {}", err.describe()),
+        }
+    }
+
+    /// POSTs a login attempt. `Ok(None)` on success, `Ok(Some(_))` when
+    /// ClassDojo rejected it with a structured error.
+    async fn post_session(&self, body: &serde_json::Value) -> Result<Option<ApiError>> {
+        let resp = self
+            .http
+            .post(format!("{BASE}/api/session?duration=long"))
+            .json(body)
+            .send()
+            .await
+            .context("logging in to ClassDojo")?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(None);
+        }
+        let text = resp.text().await.unwrap_or_default();
+        let parsed = serde_json::from_str::<ApiErrorBody>(&text)
+            .map(|b| b.error)
+            .unwrap_or_default();
+        Ok(Some(ApiError { status, ..parsed }))
+    }
+
+    /// Writes the cookie jar to the session file (0600).
+    pub fn save_session(&self) -> Result<()> {
+        let store = self
+            .jar
+            .lock()
+            .map_err(|_| anyhow!("cookie jar lock poisoned"))?;
+        let mut buf = Vec::new();
+        cookie_store::serde::json::save_incl_expired_and_nonpersistent(&store, &mut buf)
+            .map_err(|e| anyhow!("serializing cookies: {e}"))?;
+        write_private(&self.session_file, &buf)
+            .with_context(|| format!("writing session file {}", self.session_file.display()))
+    }
+
+    /// Fetches every post in `range`, newest first, following the feed's
+    /// `before=` pagination and stopping once posts are older than the range.
+    pub async fn posts_in_range(
+        &self,
+        range: &DateRange,
+        tz: &jiff::tz::TimeZone,
+    ) -> Result<Vec<crate::feed::Post>> {
+        let mut url = Url::parse(&format!("{BASE}/api/storyFeed?includePrivate=true"))?;
+        if let Some(before) = range.first_page_before(tz)? {
+            url.query_pairs_mut()
+                .append_pair("before", &before.to_string());
+        }
+        let mut posts = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            if !visited.insert(url.to_string()) {
+                break;
+            }
+            let page = self.feed_page(&url).await?;
+            if page.items.is_empty() {
+                break;
+            }
+            let next = page.links.next.map(|l| l.href);
+            let PageSelection {
+                posts: selected,
+                reached_end,
+            } = plan::select_page(page.items, range, tz);
+            posts.extend(selected);
+            match next {
+                Some(href) if !reached_end => {
+                    url = Url::parse(&href).context("invalid next-page link in storyFeed")?;
+                }
+                _ => break,
+            }
+        }
+        Ok(posts)
+    }
+
+    async fn feed_page(&self, url: &Url) -> Result<FeedPage> {
+        let resp = self
+            .http
+            .get(url.clone())
+            .send()
+            .await
+            .context("fetching storyFeed")?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!("fetching storyFeed failed: HTTP {status}");
+        }
+        let text = resp.text().await.context("reading storyFeed response")?;
+        serde_json::from_str(&text)
+            .context("unexpected storyFeed response shape (did ClassDojo change its API?)")
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ApiErrorBody {
+    #[serde(default)]
+    error: ApiError,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ApiError {
+    #[serde(skip)]
+    status: StatusCode,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    detail: Option<String>,
+}
+
+impl ApiError {
+    fn describe(&self) -> String {
+        let mut parts = vec![format!("HTTP {}", self.status)];
+        parts.extend(self.message.clone());
+        parts.extend(self.detail.clone());
+        parts.extend(self.code.clone());
+        parts.join(" - ")
+    }
+}
+
+fn load_cookies(path: &Path) -> Result<CookieStore> {
+    match fs::File::open(path) {
+        Ok(file) => cookie_store::serde::json::load(BufReader::new(file))
+            .map_err(|e| anyhow!("reading session file {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CookieStore::default()),
+        Err(e) => Err(e).with_context(|| format!("opening session file {}", path.display())),
+    }
+}
+
+/// Writes `contents` to `path` atomically, readable only by the owner.
+fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn create_private_dir(dir: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)?;
+    Ok(())
+}
