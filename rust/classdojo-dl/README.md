@@ -6,7 +6,8 @@ Archives ClassDojo story posts (text, photos and videos) into one folder per day
 classdojo-dl [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--days N] [--dry-run] [-v|-q] [--session-file PATH] <DIR>
 ```
 
-Install with `just install-classdojo-dl`.
+Install with `just install-classdojo-dl`, or from the repo's flake as
+`packages.<system>.classdojo-dl` (see [NixOS](#nixos)).
 
 ## Output
 
@@ -56,6 +57,50 @@ DIR/
 
 By default it prints one summary line. `-v` adds one line per file, and `-q`
 prints only errors.
+
+## NixOS
+
+Add the flake as an input and install the package:
+
+```nix
+# flake.nix
+inputs.utility-belt.url = "github:jonfk/utility-belt";
+
+# configuration.nix (with inputs passed through specialArgs)
+environment.systemPackages = [
+  inputs.utility-belt.packages.${pkgs.stdenv.hostPlatform.system}.classdojo-dl
+];
+```
+
+To run it on a schedule, use a systemd timer. The env file holds
+`CLASSDOJO_EMAIL=...` and `CLASSDOJO_PASSWORD=...`, for example from sops-nix
+or agenix. `StateDirectory` creates `/var/lib/classdojo-dl`, owned by `User`,
+to hold the session cache across runs.
+
+```nix
+systemd.services.classdojo-dl = {
+  description = "Archive ClassDojo story posts";
+  serviceConfig = {
+    Type = "oneshot";
+    User = "jon";
+    EnvironmentFile = "/run/secrets/classdojo-dl.env";
+    StateDirectory = "classdojo-dl";
+    ExecStart = "${inputs.utility-belt.packages.${pkgs.stdenv.hostPlatform.system}.classdojo-dl}/bin/classdojo-dl -q --days 7 --session-file /var/lib/classdojo-dl/session.json /srv/classdojo";
+  };
+};
+
+systemd.timers.classdojo-dl = {
+  wantedBy = [ "timers.target" ];
+  timerConfig = {
+    OnCalendar = "*-*-* 19:00:00";
+    Persistent = true;
+  };
+};
+```
+
+If ClassDojo asks for a one-time login code, run the same command once in a
+terminal as that user, with the same `--session-file`, so the timer can reuse
+the cached session.
 
 ## How it talks to ClassDojo
 
