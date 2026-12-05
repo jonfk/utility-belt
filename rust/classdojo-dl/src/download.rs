@@ -10,7 +10,18 @@ use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
 use tokio::io::AsyncWriteExt;
 
-const ATTEMPTS: u32 = 3;
+/// Attempts per HTTP request before giving up on a transient failure.
+pub const ATTEMPTS: u32 = 3;
+
+/// Whether an HTTP status is worth retrying.
+pub fn retryable_status(status: StatusCode) -> bool {
+    status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS
+}
+
+/// Delay before retry number `attempt` (1-based): 1s, then 2s.
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs(u64::from(attempt))
+}
 
 /// Downloads `url` to `dest` via a `.part` file, retrying transient failures,
 /// and sets the file's modified time to `mtime`.
@@ -26,7 +37,7 @@ pub async fn download(
         match try_download(http, url, &part).await {
             Ok(()) => break,
             Err(e) if e.retryable && attempt < ATTEMPTS => {
-                tokio::time::sleep(Duration::from_secs(u64::from(attempt))).await;
+                tokio::time::sleep(backoff(attempt)).await;
                 attempt += 1;
             }
             Err(e) => {
@@ -61,17 +72,18 @@ async fn try_download(
     url: &str,
     part: &Path,
 ) -> std::result::Result<(), DownloadError> {
-    let mut resp = http.get(url).send().await?;
+    // Media URLs are signed and grant access on their own, so keep them out
+    // of error messages (which end up in logs).
+    let mut resp = http.get(url).send().await.map_err(|e| e.without_url())?;
     let status = resp.status();
     if !status.is_success() {
-        let retryable = status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
         return Err(DownloadError {
             error: anyhow::anyhow!("HTTP {status}"),
-            retryable,
+            retryable: retryable_status(status),
         });
     }
     let mut file = tokio::fs::File::create(part).await?;
-    while let Some(chunk) = resp.chunk().await? {
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
         file.write_all(&chunk).await?;
     }
     file.flush().await?;

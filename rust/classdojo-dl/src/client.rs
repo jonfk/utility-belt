@@ -1,6 +1,7 @@
 //! HTTP access to home.classdojo.com: session handling and the story feed.
 
 use std::{
+    collections::HashSet,
     fs,
     io::{BufReader, Write},
     path::{Path, PathBuf},
@@ -16,6 +17,7 @@ use serde_json::json;
 use url::Url;
 
 use crate::{
+    download::{ATTEMPTS, backoff, retryable_status},
     feed::FeedPage,
     plan::{self, DateRange, PageSelection},
 };
@@ -77,16 +79,15 @@ impl Client {
     }
 
     async fn session_is_valid(&self) -> Result<bool> {
-        let resp = self
-            .http
-            .get(format!("{BASE}/api/session"))
-            .send()
+        let url = Url::parse(&format!("{BASE}/api/session"))?;
+        let (status, text) = self
+            .get_text(&url)
             .await
             .context("checking ClassDojo session")?;
-        match resp.status() {
+        match status {
             s if s.is_success() => {
                 let body: serde_json::Value =
-                    resp.json().await.context("reading /api/session response")?;
+                    serde_json::from_str(&text).context("reading /api/session response")?;
                 Ok(body.get("parent").is_some_and(|p| !p.is_null()))
             }
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Ok(false),
@@ -164,10 +165,13 @@ impl Client {
                 .append_pair("before", &before.to_string());
         }
         let mut posts = Vec::new();
-        let mut visited = std::collections::HashSet::new();
+        let mut seen_ids = HashSet::new();
+        let mut visited = HashSet::new();
         loop {
             if !visited.insert(url.to_string()) {
-                break;
+                bail!(
+                    "storyFeed returned a next-page link it already returned ({url}); stopping instead of saving a partial archive"
+                );
             }
             let page = self.feed_page(&url).await?;
             if page.items.is_empty() {
@@ -178,10 +182,17 @@ impl Client {
                 posts: selected,
                 reached_end,
             } = plan::select_page(page.items, range, tz);
-            posts.extend(selected);
+            // Pages can overlap; keep the first copy of each post.
+            posts.extend(
+                selected
+                    .into_iter()
+                    .filter(|p| seen_ids.insert(p.id.clone())),
+            );
             match next {
                 Some(href) if !reached_end => {
-                    url = Url::parse(&href).context("invalid next-page link in storyFeed")?;
+                    url = url
+                        .join(&href)
+                        .context("invalid next-page link in storyFeed")?;
                 }
                 _ => break,
             }
@@ -190,19 +201,36 @@ impl Client {
     }
 
     async fn feed_page(&self, url: &Url) -> Result<FeedPage> {
-        let resp = self
-            .http
-            .get(url.clone())
-            .send()
-            .await
-            .context("fetching storyFeed")?;
-        let status = resp.status();
+        let (status, text) = self.get_text(url).await.context("fetching storyFeed")?;
         if !status.is_success() {
             bail!("fetching storyFeed failed: HTTP {status}");
         }
-        let text = resp.text().await.context("reading storyFeed response")?;
         serde_json::from_str(&text)
             .context("unexpected storyFeed response shape (did ClassDojo change its API?)")
+    }
+
+    /// GETs `url` and returns its status and body, retrying network errors,
+    /// 5xx and 429 like media downloads do. The last status is returned
+    /// as-is for the caller to judge.
+    async fn get_text(&self, url: &Url) -> Result<(StatusCode, String)> {
+        let mut attempt = 1;
+        loop {
+            let result = async {
+                let resp = self.http.get(url.clone()).send().await?;
+                let status = resp.status();
+                Ok::<_, reqwest::Error>((status, resp.text().await?))
+            }
+            .await;
+            let retry = match &result {
+                Ok((status, _)) => retryable_status(*status),
+                Err(_) => true,
+            };
+            if !retry || attempt >= ATTEMPTS {
+                return Ok(result?);
+            }
+            tokio::time::sleep(backoff(attempt)).await;
+            attempt += 1;
+        }
     }
 }
 
@@ -249,8 +277,14 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
         create_private_dir(dir)?;
     }
     let tmp = path.with_extension("tmp");
+    // Start from a fresh file so the 0600 mode applies; a leftover temp file
+    // would keep whatever permissions it already had.
+    match fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

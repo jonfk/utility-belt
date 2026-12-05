@@ -54,6 +54,7 @@ struct Args {
     days: Option<u32>,
 
     /// Show what would be written without writing or downloading anything.
+    /// It still logs in if needed and updates the session cache.
     #[arg(long)]
     dry_run: bool,
 
@@ -140,12 +141,12 @@ async fn run(args: &Args) -> Result<Summary> {
     };
     let client = Client::new(session_file)?;
     let logged_in = client.ensure_session(&TerminalPrompter).await?;
-    if logged_in && args.verbose {
+    if logged_in && !args.quiet {
         eprintln!("logged in to ClassDojo (session cached)");
     }
 
     let posts = client.posts_in_range(&range, &tz).await?;
-    let plans: Vec<PostPlan> = posts.iter().map(|p| plan::plan_post(p, &tz)).collect();
+    let plans: Vec<PostPlan> = plan::plan_posts(&posts, &tz);
 
     let mut summary = Summary {
         posts: plans.len(),
@@ -174,7 +175,8 @@ async fn run(args: &Args) -> Result<Summary> {
             WriteOutcome::Updated => summary.updated += 1,
             WriteOutcome::Unchanged => {}
         }
-        if outcome != WriteOutcome::Unchanged && (args.verbose || args.dry_run) {
+        let list_files = args.verbose || (args.dry_run && !args.quiet);
+        if outcome != WriteOutcome::Unchanged && list_files {
             let verb = match (args.dry_run, outcome) {
                 (true, WriteOutcome::Created) => "would create",
                 (true, _) => "would update",
@@ -190,7 +192,9 @@ async fn run(args: &Args) -> Result<Summary> {
                 summary.skipped += 1;
             } else if args.dry_run {
                 summary.downloaded += 1;
-                println!("would download {}", dest.display());
+                if list_files {
+                    println!("would download {}", dest.display());
+                }
             } else {
                 jobs.push((media.url.clone(), dest, mtime));
             }

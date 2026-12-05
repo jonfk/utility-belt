@@ -24,6 +24,9 @@ DIR/
   time zone database is compiled into the binary.
 - Each post is named by its local time (`HHMMSS`). Its media files are
   numbered in the order they appear in the post.
+- If several posts share the same day and second (for example the same story
+  posted to two of your child's classes), each gets a suffix from its post ID,
+  such as `143559-00a1b2c3.md`, so none overwrites another.
 - Every file's modified time is set to the post's time.
 
 ## Repeat runs
@@ -43,7 +46,10 @@ DIR/
 - ClassDojo emails you on every login, so the session cookies are cached in
   `$XDG_STATE_HOME/classdojo-dl/session.json` (default
   `~/.local/state/classdojo-dl/session.json`, mode 0600). The tool logs in
-  again only when the cached session is rejected.
+  again only when the cached session is rejected, and prints a notice to
+  stderr when it does (unless `-q`).
+- `--dry-run` still logs in if needed and updates the session cache, so the
+  next real run doesn't trigger another login email.
 - If ClassDojo asks for a one-time code, run the tool once in a terminal to
   enter it. Cron runs then reuse the cached session.
 
@@ -75,9 +81,13 @@ environment.systemPackages = [
 To run it on a schedule, use a systemd timer. The env file holds
 `CLASSDOJO_EMAIL=...` and `CLASSDOJO_PASSWORD=...`, for example from sops-nix
 or agenix. `StateDirectory` creates `/var/lib/classdojo-dl`, owned by `User`,
-to hold the session cache across runs.
+to hold the session cache across runs. The tmpfiles rule creates the archive
+directory, since `User` can't create it under the root-owned `/srv`, and keeps
+it private to that user.
 
 ```nix
+systemd.tmpfiles.rules = [ "d /srv/classdojo 0700 jon users -" ];
+
 systemd.services.classdojo-dl = {
   description = "Archive ClassDojo story posts";
   serviceConfig = {

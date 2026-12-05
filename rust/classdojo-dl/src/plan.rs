@@ -1,8 +1,10 @@
 //! Pure logic: which posts fall in the requested range, and which files each
 //! post turns into. No I/O happens here.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
-use jiff::{Timestamp, ToSpan, ZonedDateTime, civil::Date, tz::TimeZone};
+use jiff::{Span, Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 
 use crate::feed::{Attachment, Post};
 
@@ -26,8 +28,12 @@ impl DateRange {
     /// Range covering `today` and the `days - 1` days before it.
     pub fn last_days(today: Date, days: u32) -> Result<Self> {
         anyhow::ensure!(days >= 1, "--days must be at least 1");
+        let back = Span::new()
+            .try_days(i64::from(days) - 1)
+            .ok()
+            .context("--days goes too far back")?;
         let since = today
-            .checked_sub((i64::from(days) - 1).days())
+            .checked_sub(back)
             .context("--days goes too far back")?;
         Ok(Self {
             since: Some(since),
@@ -108,9 +114,42 @@ impl PostPlan {
     }
 }
 
-pub fn plan_post(post: &Post, tz: &TimeZone) -> PostPlan {
-    let zoned = local(post.time, tz);
-    let stem = zoned.strftime("%H%M%S").to_string();
+/// Plans every post. Posts are named by local `HHMMSS`; when several posts
+/// share a day and second (the same story posted to two classes, or the
+/// repeated hour when daylight saving time ends), each of them gets an ID
+/// suffix so none overwrites another.
+pub fn plan_posts(posts: &[Post], tz: &TimeZone) -> Vec<PostPlan> {
+    let key = |zoned: &ZonedDateTime| (zoned.date(), base_stem(zoned));
+    let mut counts: HashMap<(Date, String), usize> = HashMap::new();
+    for post in posts {
+        *counts.entry(key(&local(post.time, tz))).or_default() += 1;
+    }
+    posts
+        .iter()
+        .map(|post| {
+            let zoned = local(post.time, tz);
+            let mut stem = base_stem(&zoned);
+            if counts[&key(&zoned)] > 1 {
+                stem = format!("{stem}-{}", id_suffix(&post.id));
+            }
+            plan_post(post, &zoned, stem)
+        })
+        .collect()
+}
+
+fn base_stem(zoned: &ZonedDateTime) -> String {
+    zoned.strftime("%H%M%S").to_string()
+}
+
+/// The last 8 alphanumeric characters of a post ID. ClassDojo IDs look like
+/// MongoDB ObjectIds, whose leading characters encode the creation second,
+/// so the tail is what differs between posts made in the same second.
+fn id_suffix(id: &str) -> String {
+    let clean: Vec<char> = id.chars().filter(char::is_ascii_alphanumeric).collect();
+    clean[clean.len().saturating_sub(8)..].iter().collect()
+}
+
+fn plan_post(post: &Post, zoned: &ZonedDateTime, stem: String) -> PostPlan {
     let media: Vec<(MediaPlan, &Attachment)> = post
         .contents
         .attachments
@@ -124,7 +163,7 @@ pub fn plan_post(post: &Post, tz: &TimeZone) -> PostPlan {
             (plan, att)
         })
         .collect();
-    let markdown = render_markdown(post, &zoned, &media);
+    let markdown = render_markdown(post, zoned, &media);
     PostPlan {
         id: post.id.clone(),
         time: post.time,
@@ -224,6 +263,10 @@ mod tests {
         serde_json::from_str(FIXTURE).expect("fixture parses")
     }
 
+    fn plan_one(post: &Post) -> PostPlan {
+        plan_posts(std::slice::from_ref(post), &zone()).remove(0)
+    }
+
     fn post(id: &str) -> Post {
         fixture()
             .items
@@ -249,7 +292,7 @@ mod tests {
     #[test]
     fn day_and_stem_use_montreal_time() {
         // 2026-12-04T03:30:15Z is 22:30:15 on Dec 3 in Montreal (UTC-5).
-        let plan = plan_post(&post("evening"), &zone());
+        let plan = plan_one(&post("evening"));
         assert_eq!(plan.day_dir(), "2026-12-03");
         assert_eq!(plan.stem, "223015");
         assert_eq!(plan.markdown_file_name(), "223015.md");
@@ -257,7 +300,7 @@ mod tests {
 
     #[test]
     fn media_are_named_by_position_with_extension_fallbacks() {
-        let plan = plan_post(&post("photos"), &zone());
+        let plan = plan_one(&post("photos"));
         let names: Vec<_> = plan.media.iter().map(|m| m.file_name.as_str()).collect();
         // jpeg content type, missing content type (URL .jpg), video/mp4,
         // missing content type and no URL extension (falls back to type).
@@ -275,7 +318,7 @@ mod tests {
 
     #[test]
     fn markdown_for_post_with_media() {
-        let plan = plan_post(&post("photos"), &zone());
+        let plan = plan_one(&post("photos"));
         assert_eq!(
             plan.markdown,
             "# 2026-12-03 14:35 · Ms. Teacher · Robins\n\
@@ -295,7 +338,7 @@ mod tests {
 
     #[test]
     fn markdown_for_private_text_only_post() {
-        let plan = plan_post(&post("private"), &zone());
+        let plan = plan_one(&post("private"));
         assert!(plan.media.is_empty());
         assert_eq!(
             plan.markdown,
@@ -309,7 +352,7 @@ mod tests {
 
     #[test]
     fn markdown_for_media_only_post_falls_back_to_header_text() {
-        let plan = plan_post(&post("evening"), &zone());
+        let plan = plan_one(&post("evening"));
         assert_eq!(
             plan.markdown,
             "# 2026-12-03 22:30 · School Event · Daycare\n\n![](223015_01.png)\n"
@@ -322,6 +365,7 @@ mod tests {
         assert_eq!(range.since, Some(date(2026, 11, 27)));
         assert_eq!(range.until, None);
         assert!(DateRange::last_days(date(2026, 12, 3), 0).is_err());
+        assert!(DateRange::last_days(date(2026, 12, 3), u32::MAX).is_err());
     }
 
     #[test]
@@ -354,5 +398,19 @@ mod tests {
         let sel = select_page(fixture().items, &DateRange::default(), &tz);
         assert_eq!(sel.posts.len(), 4);
         assert!(!sel.reached_end);
+    }
+
+    #[test]
+    fn posts_in_the_same_second_get_id_suffixes() {
+        let mut a = post("photos");
+        a.id = "65718f2b0000000000a1b2c3".into();
+        let mut b = post("photos");
+        b.id = "65718f2b0000000000d4e5f6".into();
+        let other = post("evening");
+        let plans = plan_posts(&[a, b, other], &zone());
+        let stems: Vec<_> = plans.iter().map(|p| p.stem.as_str()).collect();
+        assert_eq!(stems, ["143559-00a1b2c3", "143559-00d4e5f6", "223015"]);
+        assert_eq!(plans[0].media[0].file_name, "143559-00a1b2c3_01.jpg");
+        assert!(plans[0].markdown.contains("![](143559-00a1b2c3_01.jpg)"));
     }
 }
