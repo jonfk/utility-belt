@@ -18,6 +18,7 @@
     in
     {
       packages = forEachSystem (system: {
+        classdojo-dl = (pkgsFor system).callPackage ./rust/classdojo-dl/package.nix { };
         git-smart-push = (pkgsFor system).callPackage ./python/git-smart-push/package.nix { };
       });
 
@@ -27,6 +28,7 @@
           package = (pkgsFor system).callPackage ./python/git-smart-push/package.nix { };
         in
         {
+          classdojo-dl = (pkgsFor system).callPackage ./rust/classdojo-dl/package.nix { };
           git-smart-push = package;
           git-smart-push-runtime = package.tests.runtime;
         }

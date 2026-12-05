@@ -1,0 +1,91 @@
+{
+  "_items": [
+    {
+      "_id": "late",
+      "time": "2026-12-04T15:00:00.000Z",
+      "targetType": "class",
+      "senderName": "Ms. Teacher",
+      "headerText": "Ms. Teacher",
+      "headerSubtext": "Robins",
+      "private": false,
+      "likeCount": 2,
+      "type": "textAndAttachment",
+      "contents": { "body": "Tomorrow's post.", "attachments": [] }
+    },
+    {
+      "_id": "evening",
+      "time": "2026-12-04T03:30:15.000Z",
+      "targetType": "school",
+      "headerText": "School Event",
+      "headerSubtext": "Daycare",
+      "isCalendarEvent": false,
+      "contents": {
+        "body": "",
+        "attachments": [
+          {
+            "_id": "a1",
+            "type": "photo",
+            "contentType": "image/png",
+            "path": "https://sphotos.example.test/dojophotos-final/x/2026-12-04/abc/def?Policy=p&Signature=s",
+            "metadata": { "width": 10, "height": 10 }
+          }
+        ],
+        "sentLanguage": "en",
+        "translation": null
+      }
+    },
+    {
+      "_id": "photos",
+      "time": "2026-12-03T19:35:59.460Z",
+      "targetType": "class",
+      "senderName": "Ms. Teacher",
+      "headerText": "Ms. Teacher",
+      "headerSubtext": "Robins",
+      "private": false,
+      "contents": {
+        "body": "What a day!\nHave a good afternoon!\n",
+        "attachments": [
+          {
+            "_id": "b1",
+            "type": "photo",
+            "contentType": "image/jpeg",
+            "path": "https://sphotos.example.test/dojophotos-final/x/2026-12-03/one.jpg?Policy=p&Key-Pair-Id=k&Signature=s"
+          },
+          {
+            "_id": "b2",
+            "type": "photo",
+            "path": "https://sphotos.example.test/dojophotos-final/x/2026-12-03/two.JPG?Policy=p&Signature=s"
+          },
+          {
+            "_id": "b3",
+            "type": "video",
+            "contentType": "video/mp4",
+            "path": "https://svideos.example.test/dojovideos-final/x/2026-12-03/three.mp4?Policy=p&Signature=s",
+            "thumbnailPath": "https://svideos.example.test/dojovideos-final/x/2026-12-03/three.jpg?Policy=p&Signature=s"
+          },
+          {
+            "_id": "b4",
+            "type": "video",
+            "path": "https://svideos.example.test/dojovideos-final/x/2026-12-03/four?Policy=p&Signature=s"
+          }
+        ]
+      }
+    },
+    {
+      "_id": "private",
+      "time": "2026-08-27T18:09:37.941Z",
+      "targetType": "class",
+      "senderName": "Ms. Teacher",
+      "headerText": "Ms. Teacher",
+      "headerSubtext": "Ducklings",
+      "private": true,
+      "taggedStudentCount": 1,
+      "contents": { "body": "A note about your child.", "attachments": [] }
+    }
+  ],
+  "_links": {
+    "prev": { "href": "https://home.classdojo.com/api/storyFeed?includePrivate=true&before=2026-08-27T18%3A09%3A37.941Z" },
+    "next": { "href": "https://home.classdojo.com/api/storyFeed?includePrivate=true&before=2026-08-27T18%3A09%3A37.941Z" }
+  },
+  "_metadata": {}
+}

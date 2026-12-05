@@ -1,0 +1,18 @@
+[package]
+name = "classdojo-dl"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+cookie_store = { version = "0.22.1", features = ["serde_json"] }
+futures = "0.3.34"
+jiff = { version = "1.1.0", features = ["serde", "tzdb-bundle-always"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "cookies", "http2", "charset"] }
+reqwest_cookie_store = "0.10.0"
+rpassword = "7.5.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "fs", "io-util"] }
+url = "2.5.9"
