@@ -75,6 +75,14 @@ impl Client {
         let creds = prompter.credentials()?;
         self.login(&creds, prompter).await?;
         self.save_session()?;
+        // If the session check misreads a good session, every run would log
+        // in again and ClassDojo would email each time. Fail loudly instead.
+        if !self.session_is_valid().await? {
+            bail!(
+                "logged in to ClassDojo, but /api/session still doesn't report a parent; \
+                 the session check needs fixing (stopping so each run doesn't log in again)"
+            );
+        }
         Ok(true)
     }
 
@@ -276,7 +284,7 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         create_private_dir(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = temp_path(path)?;
     // Start from a fresh file so the 0600 mode applies; a leftover temp file
     // would keep whatever permissions it already had.
     match fs::remove_file(&tmp) {
@@ -297,6 +305,17 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// `PATH.tmp`, next to `path`. Appending (rather than replacing the
+/// extension) keeps it from clashing with a sibling file or `path` itself.
+fn temp_path(path: &Path) -> Result<PathBuf> {
+    let mut name = path
+        .file_name()
+        .with_context(|| format!("{} has no file name", path.display()))?
+        .to_os_string();
+    name.push(".tmp");
+    Ok(path.with_file_name(name))
+}
+
 fn create_private_dir(dir: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -307,4 +326,38 @@ fn create_private_dir(dir: &Path) -> Result<()> {
     }
     builder.create(dir)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_private_leaves_sibling_tmp_files_alone() {
+        let dir = std::env::temp_dir().join(format!(
+            "classdojo-dl-test-{}-write-private",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("cache.tmp"), "unrelated").unwrap();
+
+        write_private(&dir.join("cache.json"), b"one").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("cache.tmp")).unwrap(), "unrelated");
+        write_private(&dir.join("cache.tmp"), b"two").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("cache.json")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(dir.join("cache.tmp")).unwrap(), "two");
+        assert!(!dir.join("cache.json.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("cache.json"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

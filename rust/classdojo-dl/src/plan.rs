@@ -1,7 +1,7 @@
 //! Pure logic: which posts fall in the requested range, and which files each
 //! post turns into. No I/O happens here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result};
 use jiff::{Span, Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
@@ -114,25 +114,83 @@ impl PostPlan {
     }
 }
 
-/// Plans every post. Posts are named by local `HHMMSS`; when several posts
-/// share a day and second (the same story posted to two classes, or the
-/// repeated hour when daylight saving time ends), each of them gets an ID
-/// suffix so none overwrites another.
-pub fn plan_posts(posts: &[Post], tz: &TimeZone) -> Vec<PostPlan> {
-    let key = |zoned: &ZonedDateTime| (zoned.date(), base_stem(zoned));
-    let mut counts: HashMap<(Date, String), usize> = HashMap::new();
-    for post in posts {
-        *counts.entry(key(&local(post.time, tz))).or_default() += 1;
+/// The post `.md` files already on disk in the day folders a run touches:
+/// (day, stem) → the post ID recorded in the file, or `None` for a file
+/// without one.
+#[derive(Debug, Default)]
+pub struct Archive(HashMap<(Date, String), Option<String>>);
+
+impl Archive {
+    /// Records an existing `DAY/STEM.md` with its contents.
+    pub fn record(&mut self, day: Date, stem: String, markdown: &str) {
+        let owner = post_id_of(markdown).map(str::to_string);
+        self.0.insert((day, stem), owner);
     }
+
+    /// The recorded owner of `DAY/STEM.md`: `None` when there is no such
+    /// file, `Some(None)` when it records no post ID.
+    #[cfg(test)]
+    pub fn owner(&self, day: Date, stem: &str) -> Option<Option<&str>> {
+        self.0.get(&(day, stem.to_string())).map(Option::as_deref)
+    }
+
+    /// The stem on `day` with base `base` whose `.md` records `id`, if any.
+    fn stem_owned_by(&self, day: Date, base: &str, id: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .filter(|((d, stem), owner)| {
+                *d == day && owner.as_deref() == Some(id) && has_base(stem, base)
+            })
+            .map(|((_, stem), _)| stem.as_str())
+            .min()
+    }
+
+    /// Whether `stem` on `day` may be claimed by a new post: there is no
+    /// `.md` for it, or that `.md` records no post ID.
+    fn is_unowned(&self, day: Date, stem: &str) -> bool {
+        self.0
+            .get(&(day, stem.to_string()))
+            .is_none_or(Option::is_none)
+    }
+}
+
+/// Plans every post, naming each by its local `HHMMSS`.
+///
+/// A stem is claimed once and recorded in the post's `.md` (front matter
+/// `id:`), so a post keeps its stem on every later run and no other post
+/// ever takes it. Posts that share a day and second (the same story posted
+/// to two classes, or the repeated hour when daylight saving time ends) get
+/// `HHMMSS`, `HHMMSS-2`, `HHMMSS-3`, ... New posts claim in ID order, which
+/// for ClassDojo's ObjectId-style IDs is creation order.
+pub fn plan_posts(posts: &[Post], tz: &TimeZone, archive: &Archive) -> Vec<PostPlan> {
+    let mut order: Vec<usize> = (0..posts.len()).collect();
+    order.sort_by(|&a, &b| posts[a].id.cmp(&posts[b].id));
+
+    let mut claimed: HashSet<(Date, String)> = HashSet::new();
+    let mut stems: Vec<Option<String>> = vec![None; posts.len()];
+    for i in order {
+        let post = &posts[i];
+        let zoned = local(post.time, tz);
+        let (day, base) = (zoned.date(), base_stem(&zoned));
+        let stem = match archive.stem_owned_by(day, &base, &post.id) {
+            Some(stem) => stem.to_string(),
+            None => (1..)
+                .map(|n| stem_candidate(&base, n))
+                .find(|stem| {
+                    !claimed.contains(&(day, stem.clone())) && archive.is_unowned(day, stem)
+                })
+                .expect("an unbounded candidate list always has a free stem"),
+        };
+        claimed.insert((day, stem.clone()));
+        stems[i] = Some(stem);
+    }
+
     posts
         .iter()
-        .map(|post| {
-            let zoned = local(post.time, tz);
-            let mut stem = base_stem(&zoned);
-            if counts[&key(&zoned)] > 1 {
-                stem = format!("{stem}-{}", id_suffix(&post.id));
-            }
-            plan_post(post, &zoned, stem)
+        .zip(stems)
+        .map(|(post, stem)| {
+            let stem = stem.expect("every post was assigned a stem");
+            plan_post(post, &local(post.time, tz), stem)
         })
         .collect()
 }
@@ -141,12 +199,36 @@ fn base_stem(zoned: &ZonedDateTime) -> String {
     zoned.strftime("%H%M%S").to_string()
 }
 
-/// The last 8 alphanumeric characters of a post ID. ClassDojo IDs look like
-/// MongoDB ObjectIds, whose leading characters encode the creation second,
-/// so the tail is what differs between posts made in the same second.
-fn id_suffix(id: &str) -> String {
-    let clean: Vec<char> = id.chars().filter(char::is_ascii_alphanumeric).collect();
-    clean[clean.len().saturating_sub(8)..].iter().collect()
+/// The `n`th stem for a base: `HHMMSS`, then `HHMMSS-2`, `HHMMSS-3`, ...
+fn stem_candidate(base: &str, n: u32) -> String {
+    if n == 1 {
+        base.to_string()
+    } else {
+        format!("{base}-{n}")
+    }
+}
+
+/// Whether `stem` is `base` or `base-N` for some N ≥ 2.
+fn has_base(stem: &str, base: &str) -> bool {
+    match stem.strip_prefix(base) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('-')
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| n >= 2),
+        None => false,
+    }
+}
+
+/// The post ID recorded in a post `.md`'s front matter.
+fn post_id_of(markdown: &str) -> Option<&str> {
+    let front = markdown.strip_prefix("---\n")?;
+    front
+        .lines()
+        .take_while(|line| *line != "---")
+        .find_map(|line| line.strip_prefix("id:"))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
 }
 
 fn plan_post(post: &Post, zoned: &ZonedDateTime, stem: String) -> PostPlan {
@@ -225,7 +307,8 @@ fn render_markdown(
     heading.extend(nonempty(sender).map(str::to_string));
     heading.extend(nonempty(post.header_subtext.as_deref()).map(str::to_string));
 
-    let mut out = format!("# {}\n\n", heading.join(" · "));
+    let mut out = format!("---\nid: {}\n---\n\n", post.id.trim());
+    out.push_str(&format!("# {}\n\n", heading.join(" · ")));
     if post.private {
         out.push_str("_Private post_\n\n");
     }
@@ -264,7 +347,7 @@ mod tests {
     }
 
     fn plan_one(post: &Post) -> PostPlan {
-        plan_posts(std::slice::from_ref(post), &zone()).remove(0)
+        plan_posts(std::slice::from_ref(post), &zone(), &Archive::default()).remove(0)
     }
 
     fn post(id: &str) -> Post {
@@ -321,7 +404,7 @@ mod tests {
         let plan = plan_one(&post("photos"));
         assert_eq!(
             plan.markdown,
-            "# 2026-12-03 14:35 · Ms. Teacher · Robins\n\
+            "---\nid: photos\n---\n\n# 2026-12-03 14:35 · Ms. Teacher · Robins\n\
              \n\
              What a day!\n\
              Have a good afternoon!\n\
@@ -342,7 +425,7 @@ mod tests {
         assert!(plan.media.is_empty());
         assert_eq!(
             plan.markdown,
-            "# 2026-08-27 14:09 · Ms. Teacher · Ducklings\n\
+            "---\nid: private\n---\n\n# 2026-08-27 14:09 · Ms. Teacher · Ducklings\n\
              \n\
              _Private post_\n\
              \n\
@@ -355,7 +438,7 @@ mod tests {
         let plan = plan_one(&post("evening"));
         assert_eq!(
             plan.markdown,
-            "# 2026-12-03 22:30 · School Event · Daycare\n\n![](223015_01.png)\n"
+            "---\nid: evening\n---\n\n# 2026-12-03 22:30 · School Event · Daycare\n\n![](223015_01.png)\n"
         );
     }
 
@@ -400,17 +483,110 @@ mod tests {
         assert!(!sel.reached_end);
     }
 
+    const A: &str = "65718f2b0000000000a1b2c3";
+    const B: &str = "65718f2b0000000000d4e5f6";
+    const DAY: Date = date(2026, 12, 3);
+
+    fn photos_post(id: &str) -> Post {
+        let mut p = post("photos");
+        p.id = id.into();
+        p
+    }
+
+    fn stems(plans: &[PostPlan]) -> Vec<&str> {
+        plans.iter().map(|p| p.stem.as_str()).collect()
+    }
+
+    fn archive_with(entries: &[(&str, Option<&str>)]) -> Archive {
+        let mut archive = Archive::default();
+        for (stem, owner) in entries {
+            let markdown = match owner {
+                Some(id) => format!("---\nid: {id}\n---\n\n# heading\n"),
+                None => "# heading\n".to_string(),
+            };
+            archive.record(DAY, stem.to_string(), &markdown);
+        }
+        archive
+    }
+
     #[test]
-    fn posts_in_the_same_second_get_id_suffixes() {
-        let mut a = post("photos");
-        a.id = "65718f2b0000000000a1b2c3".into();
-        let mut b = post("photos");
-        b.id = "65718f2b0000000000d4e5f6".into();
-        let other = post("evening");
-        let plans = plan_posts(&[a, b, other], &zone());
-        let stems: Vec<_> = plans.iter().map(|p| p.stem.as_str()).collect();
-        assert_eq!(stems, ["143559-00a1b2c3", "143559-00d4e5f6", "223015"]);
-        assert_eq!(plans[0].media[0].file_name, "143559-00a1b2c3_01.jpg");
-        assert!(plans[0].markdown.contains("![](143559-00a1b2c3_01.jpg)"));
+    fn markdown_records_post_id_in_front_matter() {
+        let plan = plan_one(&photos_post(A));
+        assert!(
+            plan.markdown
+                .starts_with(&format!("---\nid: {A}\n---\n\n# "))
+        );
+        assert_eq!(post_id_of(&plan.markdown), Some(A));
+    }
+
+    #[test]
+    fn front_matter_without_id_is_unowned() {
+        assert_eq!(post_id_of("# heading\n"), None);
+        assert_eq!(post_id_of("---\ntitle: x\n---\n\n# heading\n"), None);
+        assert_eq!(post_id_of("---\n---\nid: late\n"), None);
+    }
+
+    #[test]
+    fn same_second_posts_get_counter_stems_in_id_order() {
+        for posts in [
+            [photos_post(A), photos_post(B), post("evening")],
+            [photos_post(B), photos_post(A), post("evening")],
+        ] {
+            let plans = plan_posts(&posts, &zone(), &Archive::default());
+            let by_id = |id: &str| plans.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(by_id(A).stem, "143559");
+            assert_eq!(by_id(B).stem, "143559-2");
+            assert_eq!(by_id("evening").stem, "223015");
+            assert_eq!(by_id(B).media[0].file_name, "143559-2_01.jpg");
+            assert!(by_id(B).markdown.contains("![](143559-2_01.jpg)"));
+        }
+    }
+
+    #[test]
+    fn ids_sharing_a_tail_get_distinct_stems() {
+        let posts = [
+            photos_post("65718f2b11111111a1b2c3d4"),
+            photos_post("65718f2b22222222a1b2c3d4"),
+        ];
+        let plans = plan_posts(&posts, &zone(), &Archive::default());
+        assert_eq!(stems(&plans), ["143559", "143559-2"]);
+    }
+
+    #[test]
+    fn stem_owned_by_another_post_is_not_reused() {
+        let archive = archive_with(&[("143559", Some(A))]);
+        let plans = plan_posts(&[photos_post(B)], &zone(), &archive);
+        assert_eq!(stems(&plans), ["143559-2"]);
+    }
+
+    #[test]
+    fn existing_owner_keeps_its_stem_when_a_peer_appears() {
+        // B sorts after A, but A already owns the plain stem on disk.
+        let archive = archive_with(&[("143559", Some(B))]);
+        let plans = plan_posts(&[photos_post(B), photos_post(A)], &zone(), &archive);
+        assert_eq!(stems(&plans), ["143559", "143559-2"]);
+
+        // Later, only A is visible: it keeps its own stem.
+        let archive = archive_with(&[("143559", Some(B)), ("143559-2", Some(A))]);
+        let plans = plan_posts(&[photos_post(A)], &zone(), &archive);
+        assert_eq!(stems(&plans), ["143559-2"]);
+    }
+
+    #[test]
+    fn unmarked_markdown_is_adopted() {
+        let archive = archive_with(&[("143559", None)]);
+        let plans = plan_posts(&[photos_post(A)], &zone(), &archive);
+        assert_eq!(stems(&plans), ["143559"]);
+    }
+
+    #[test]
+    fn owned_stem_with_other_base_is_not_reused() {
+        // A once lived at 12:00:00 (its time was edited); it now gets 143559.
+        let archive = archive_with(&[("120000", Some(A))]);
+        let plans = plan_posts(&[photos_post(A)], &zone(), &archive);
+        assert_eq!(stems(&plans), ["143559"]);
+        assert!(!has_base("143559-x", "143559"));
+        assert!(!has_base("143559-1", "143559"));
+        assert!(has_base("143559-12", "143559"));
     }
 }

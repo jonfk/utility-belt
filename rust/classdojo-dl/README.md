@@ -14,7 +14,7 @@ Install with `just install-classdojo-dl`, or from the repo's flake as
 ```
 DIR/
   2026-12-03/
-    143559.md        # the post: time, sender, class, text, embedded media
+    143559.md        # the post: ID, time, sender, class, text, embedded media
     143559_01.jpg
     143559_02.jpg
     143559_03.mp4
@@ -24,9 +24,13 @@ DIR/
   time zone database is compiled into the binary.
 - Each post is named by its local time (`HHMMSS`). Its media files are
   numbered in the order they appear in the post.
+- Each `.md` starts with front matter recording the ClassDojo post ID
+  (`---` / `id: ...` / `---`). That is how a later run knows which post a
+  name belongs to.
 - If several posts share the same day and second (for example the same story
-  posted to two of your child's classes), each gets a suffix from its post ID,
-  such as `143559-00a1b2c3.md`, so none overwrites another.
+  posted to two of your child's classes), the first one seen gets `143559`
+  and the others `143559-2`, `143559-3`, and so on. A post keeps its name on
+  every later run, and no other post ever takes it.
 - Every file's modified time is set to the post's time.
 
 ## Repeat runs
@@ -36,8 +40,12 @@ DIR/
 - A post's `.md` file is rewritten when the teacher edits the post.
 - With no date flags, the whole history is fetched. `--days 7` covers today
   and the 6 days before it, which suits cron.
-- Known limitation: if a teacher inserts a photo in the middle of an old
-  post, the new photo is not downloaded and the last photo is saved twice.
+- Known limitations:
+  - If a teacher inserts a photo in the middle of an old post, the new photo
+    is not downloaded and the last photo is saved twice.
+  - Deleting a post's `.md` by hand frees its name. A later post from the
+    same second could then take it and treat the leftover media as its own.
+  - Two runs on the same `DIR` at the same time are not supported.
 
 ## Login
 

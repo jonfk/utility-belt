@@ -6,6 +6,7 @@ mod feed;
 mod plan;
 
 use std::{
+    collections::BTreeSet,
     io::{IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -15,11 +16,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use futures::{StreamExt, stream};
-use jiff::{ZonedDateTime, civil::Date};
+use jiff::{ZonedDateTime, civil::Date, tz::TimeZone};
 
 use client::{Client, Credentials, Prompter};
 use download::WriteOutcome;
-use plan::{DateRange, PostPlan};
+use plan::{Archive, DateRange, PostPlan};
 
 const CONCURRENT_DOWNLOADS: usize = 4;
 
@@ -145,8 +146,30 @@ async fn run(args: &Args) -> Result<Summary> {
         eprintln!("logged in to ClassDojo (session cached)");
     }
 
-    let posts = client.posts_in_range(&range, &tz).await?;
-    let plans: Vec<PostPlan> = plan::plan_posts(&posts, &tz);
+    // ClassDojo may refresh cookies on any request. Keep the newest ones even
+    // when the run fails, so a failed run doesn't force a new login.
+    let result = archive_posts(args, &client, &range, &tz).await;
+    if let Err(e) = client.save_session() {
+        match &result {
+            Ok(_) => return Err(e),
+            Err(_) => eprintln!("classdojo-dl: also failed to save the session: {e:#}"),
+        }
+    }
+    result
+}
+
+async fn archive_posts(
+    args: &Args,
+    client: &Client,
+    range: &DateRange,
+    tz: &TimeZone,
+) -> Result<Summary> {
+    let posts = client.posts_in_range(range, tz).await?;
+    let days = posts
+        .iter()
+        .map(|p| p.time.to_zoned_datetime(tz.clone()).date());
+    let archive = read_archive(&args.dir, days)?;
+    let plans: Vec<PostPlan> = plan::plan_posts(&posts, tz, &archive);
 
     let mut summary = Summary {
         posts: plans.len(),
@@ -223,9 +246,37 @@ async fn run(args: &Args) -> Result<Summary> {
         }
     }
 
-    // ClassDojo may refresh cookies on any request; keep the newest ones.
-    client.save_session()?;
     Ok(summary)
+}
+
+/// Reads the post `.md` files in `DIR/<day>/` for each of `days`, so
+/// planning can see which post owns which stem. A missing folder is empty.
+fn read_archive(dir: &Path, days: impl IntoIterator<Item = Date>) -> Result<Archive> {
+    let mut archive = Archive::default();
+    let days: BTreeSet<Date> = days.into_iter().collect();
+    for day in days {
+        let day_dir = dir.join(day.to_string());
+        let entries = match std::fs::read_dir(&day_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", day_dir.display())),
+        };
+        for entry in entries {
+            let path = entry
+                .with_context(|| format!("reading {}", day_dir.display()))?
+                .path();
+            if path.extension().is_none_or(|ext| ext != "md") || !path.is_file() {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let markdown = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            archive.record(day, stem.to_string(), &markdown);
+        }
+    }
+    Ok(archive)
 }
 
 fn dry_run_text_outcome(path: &Path, contents: &str) -> Result<WriteOutcome> {
@@ -292,5 +343,33 @@ impl Prompter for TerminalPrompter {
             bail!("run classdojo-dl once in a terminal to enter the code and cache a session");
         }
         Self::prompt_line("ClassDojo sent you a one-time login code. Code: ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jiff::civil::date;
+
+    #[test]
+    fn read_archive_records_markdown_in_day_dirs() {
+        let dir =
+            std::env::temp_dir().join(format!("classdojo-dl-test-{}-archive", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let day_dir = dir.join("2026-12-03");
+        std::fs::create_dir_all(&day_dir).unwrap();
+        std::fs::write(day_dir.join("143559.md"), "---\nid: owner\n---\n\n# x\n").unwrap();
+        std::fs::write(day_dir.join("143559_01.jpg"), "jpg").unwrap();
+        std::fs::write(day_dir.join("150000.md.part"), "---\nid: partial\n---\n").unwrap();
+
+        // A missing day folder is not an error.
+        let day = date(2026, 12, 3);
+        let archive = read_archive(&dir, [day, date(2026, 12, 4)]).unwrap();
+        assert_eq!(archive.owner(day, "143559"), Some(Some("owner")));
+        assert_eq!(archive.owner(day, "143559_01"), None);
+        assert_eq!(archive.owner(day, "150000.md"), None);
+        assert_eq!(archive.owner(day, "150000"), None);
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
