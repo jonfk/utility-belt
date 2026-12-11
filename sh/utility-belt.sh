@@ -3,6 +3,7 @@ set -euo pipefail
 
 UTILITY_BELT_PROGRAMS=(
   beautiful-mermaid
+  classdojo-dl
   codex-commit
   codex-notify
   ghostty-session-manager

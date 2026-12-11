@@ -74,6 +74,10 @@ install-codex-notify:
 install-ghostty-session-manager:
     cargo install --path rust/ghostty-session-manager --locked --force
 
+# Install classdojo-dl using cargo
+install-classdojo-dl:
+    cargo install --path rust/classdojo-dl --locked --force
+
 # Install codex-commit using cargo and install runtime assets
 install-codex-commit:
     cargo install --path rust/codex-commit --locked --force
