@@ -3,7 +3,7 @@
 Archives ClassDojo story posts (text, photos and videos) into one folder per day.
 
 ```
-classdojo-dl [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--days N] [--dry-run] [-v|-q] [--session-file PATH] <DIR>
+classdojo-dl [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--days N] [--full] [--dry-run] [-v|-q] [--session-file PATH] <DIR>
 ```
 
 Install with `just install-classdojo-dl`, or from the repo's flake as
@@ -13,6 +13,8 @@ Install with `just install-classdojo-dl`, or from the repo's flake as
 
 ```
 DIR/
+  .classdojo-dl.json # checkpoint: when the last complete run started
+  .classdojo-dl.lock # held while a run uses DIR
   2026-12-03/
     143559.md        # the post: ID, time, sender, class, text, embedded media
     143559_01.jpg
@@ -38,14 +40,23 @@ DIR/
 - Each run walks the requested date range and skips media files that already
   exist. Nothing is ever deleted.
 - A post's `.md` file is rewritten when the teacher edits the post.
-- With no date flags, the whole history is fetched. `--days 7` covers today
-  and the 6 days before it, which suits cron.
+- With no date flags, a run resumes from the checkpoint in
+  `DIR/.classdojo-dl.json`: it covers the day before the last complete run
+  onwards, so a scheduled run walks only a couple of days of the feed and
+  catches up by itself after missed runs. The extra day picks up posts edited
+  shortly after they were saved; edits made later than that are not seen.
+- With no checkpoint (a new or emptied `DIR`), or with `--full`, the whole
+  history is fetched.
+- The checkpoint only advances when a run exits 0, so files that failed to
+  download are retried by the next run. Dry runs read it but never update
+  it; runs with `--since`, `--until` or `--days` ignore it.
+- Only one run at a time may use `DIR`; another run exits with code 2. The
+  lock is an OS file lock, so it also holds on NFS.
 - Known limitations:
   - If a teacher inserts a photo in the middle of an old post, the new photo
     is not downloaded and the last photo is saved twice.
   - Deleting a post's `.md` by hand frees its name. A later post from the
     same second could then take it and treat the leftover media as its own.
-  - Two runs on the same `DIR` at the same time are not supported.
 
 ## Login
 
@@ -89,7 +100,8 @@ environment.systemPackages = [
 To run it on a schedule, use a systemd timer. The env file holds
 `CLASSDOJO_EMAIL=...` and `CLASSDOJO_PASSWORD=...`, for example from sops-nix
 or agenix. `StateDirectory` creates `/var/lib/classdojo-dl`, owned by `User`,
-to hold the session cache across runs. The tmpfiles rule creates the archive
+to hold the session cache across runs. With no date flags, each run resumes
+from the archive's checkpoint. The tmpfiles rule creates the archive
 directory, since `User` can't create it under the root-owned `/srv`, and keeps
 it private to that user.
 
@@ -103,7 +115,7 @@ systemd.services.classdojo-dl = {
     User = "jon";
     EnvironmentFile = "/run/secrets/classdojo-dl.env";
     StateDirectory = "classdojo-dl";
-    ExecStart = "${inputs.utility-belt.packages.${pkgs.stdenv.hostPlatform.system}.classdojo-dl}/bin/classdojo-dl -q --days 7 --session-file /var/lib/classdojo-dl/session.json /srv/classdojo";
+    ExecStart = "${inputs.utility-belt.packages.${pkgs.stdenv.hostPlatform.system}.classdojo-dl}/bin/classdojo-dl -q --session-file /var/lib/classdojo-dl/session.json /srv/classdojo";
   };
 };
 
@@ -116,9 +128,10 @@ systemd.timers.classdojo-dl = {
 };
 ```
 
-If ClassDojo asks for a one-time login code, run the same command once in a
-terminal as that user, with the same `--session-file`, so the timer can reuse
-the cached session.
+Run the same command once in a terminal as that user, with the same
+`--session-file`, to fetch the whole history and to enter a one-time login
+code if ClassDojo asks for one. The timer then reuses the cached session and
+resumes from the checkpoint that run leaves.
 
 ## How it talks to ClassDojo
 

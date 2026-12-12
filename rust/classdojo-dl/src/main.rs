@@ -1,5 +1,6 @@
 //! Archive ClassDojo story posts (text, photos, videos) into per-day folders.
 
+mod checkpoint;
 mod client;
 mod download;
 mod feed;
@@ -16,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use futures::{StreamExt, stream};
-use jiff::{ZonedDateTime, civil::Date, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 
 use client::{Client, Credentials, Prompter};
 use download::WriteOutcome;
@@ -29,6 +30,12 @@ const CONCURRENT_DOWNLOADS: usize = 4;
 /// Each post becomes HHMMSS.md plus HHMMSS_NN.<ext> media files, with dates
 /// and times in America/Montreal. Existing media files are skipped and
 /// nothing is ever deleted, so repeated runs are safe.
+///
+/// Without date flags, a run covers the day before the last complete run
+/// onwards, or the whole history if no run has completed yet. That
+/// checkpoint is kept in DIR/.classdojo-dl.json and only advances when a run
+/// saves everything in its range. Runs with date flags neither read nor
+/// update it. Only one run at a time may use DIR.
 ///
 /// Credentials come from CLASSDOJO_EMAIL and CLASSDOJO_PASSWORD, or are
 /// prompted for when run in a terminal. The session is cached so ClassDojo
@@ -53,6 +60,10 @@ struct Args {
     /// Archive today and the N-1 days before it.
     #[arg(long, value_name = "N")]
     days: Option<u32>,
+
+    /// Archive the whole history instead of resuming from the checkpoint.
+    #[arg(long, conflicts_with_all = ["since", "until", "days"])]
+    full: bool,
 
     /// Show what would be written without writing or downloading anything.
     /// It still logs in if needed and updates the session cache.
@@ -120,15 +131,30 @@ impl Summary {
 }
 
 async fn run(args: &Args) -> Result<Summary> {
+    let started = Timestamp::now();
     let tz = plan::zone();
-    let range = match args.days {
-        Some(days) => {
-            DateRange::last_days(ZonedDateTime::now().with_time_zone(tz.clone()).date(), days)?
-        }
-        None => DateRange {
+    // Held until the run ends. A dry run writes nothing, so it doesn't lock.
+    let _lock = if args.dry_run {
+        None
+    } else {
+        download::ensure_dir(&args.dir)?;
+        Some(checkpoint::lock(&args.dir)?)
+    };
+
+    let uses_checkpoint = args.since.is_none() && args.until.is_none() && args.days.is_none();
+    let range = if let Some(days) = args.days {
+        DateRange::last_days(ZonedDateTime::now().with_time_zone(tz.clone()).date(), days)?
+    } else if uses_checkpoint && !args.full {
+        let since = match checkpoint::read(&args.dir)? {
+            Some(last) => Some(checkpoint::since(last, &tz)?),
+            None => None,
+        };
+        DateRange { since, until: None }
+    } else {
+        DateRange {
             since: args.since,
             until: args.until,
-        },
+        }
     };
     if let (Some(since), Some(until)) = (range.since, range.until)
         && since > until
@@ -155,7 +181,11 @@ async fn run(args: &Args) -> Result<Summary> {
             Err(_) => eprintln!("classdojo-dl: also failed to save the session: {e:#}"),
         }
     }
-    result
+    let summary = result?;
+    if uses_checkpoint && !args.dry_run && summary.failed == 0 {
+        checkpoint::write(&args.dir, started)?;
+    }
+    Ok(summary)
 }
 
 async fn archive_posts(
@@ -175,10 +205,6 @@ async fn archive_posts(
         posts: plans.len(),
         ..Summary::default()
     };
-    if !args.dry_run {
-        download::ensure_dir(&args.dir)?;
-    }
-
     let mut jobs = Vec::new();
     for plan in &plans {
         let day_dir = args.dir.join(plan.day_dir());
