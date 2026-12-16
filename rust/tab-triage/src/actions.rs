@@ -219,6 +219,16 @@ impl ActionCmd {
     }
 }
 
+/// Help for `apply` / `propose`: the `--file` shape by example. A unit test
+/// checks the JSON below against `validate_batch_input`.
+pub const FILE_HELP: &str = r#"--file <PATH> (or - for stdin) holds one BatchInput object or an array of them:
+[
+  {"rationale": "PR #412 merged; its review tabs", "action": {"type": "close"}, "tabs": [101, 102]},
+  {"rationale": "Reference worth keeping", "action": {"type": "bookmark", "folder": "Other Bookmarks/Docs", "close": true}, "tabs": [103]},
+  {"rationale": "Release planning", "action": {"type": "group", "title": "Release", "color": "blue"}, "tabs": [104, 105]}
+]
+update_group and move_group take no "tabs"."#;
+
 /// Parse `--file` content: one BatchInput object or an array of them.
 pub fn parse_batch_file(text: &str) -> Result<Vec<Value>> {
     let v: Value = serde_json::from_str(text).context("batch file is not valid JSON")?;
@@ -490,6 +500,18 @@ mod tests {
             .is_err()
         );
         assert!(short(&["update-group", "1", "--collapsed", "maybe", "--why", "x"]).is_err());
+    }
+
+    #[test]
+    fn file_help_example_is_valid() {
+        let start = FILE_HELP.find("\n[").unwrap() + 1;
+        let end = FILE_HELP.find("\n]").unwrap() + 2;
+        let batches = parse_batch_file(&FILE_HELP[start..end]).unwrap();
+        let types: Vec<&str> = batches
+            .iter()
+            .map(|b| b["action"]["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["close", "bookmark", "group"]);
     }
 
     fn file_err(text: &str) -> String {

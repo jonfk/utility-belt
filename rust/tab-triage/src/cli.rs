@@ -71,8 +71,10 @@ pub enum Command {
     /// List sessions, newest first.
     Sessions,
     /// Execute one batch now (shorthand subcommand or --file).
+    #[command(after_help = actions::FILE_HELP)]
     Apply(SubmitArgs),
     /// Propose one batch for the user to review (shorthand subcommand or --file).
+    #[command(after_help = actions::FILE_HELP)]
     Propose(SubmitArgs),
     /// List pending proposals.
     Proposals {
