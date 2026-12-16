@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
+use crate::client;
 use crate::framing::{read_frame, write_frame};
 use crate::paths::{Paths, VERSION};
 use crate::profile::{self, Detection};
@@ -40,7 +41,12 @@ struct Shared {
     hello: Mutex<Option<Hello>>,
     detection: Mutex<Detection>,
     active_connections: AtomicUsize,
+    /// This host's own socket, skipped when asking the other hosts.
+    socket: PathBuf,
 }
+
+/// How long a peer host gets to answer `whoami` while a welcome is prepared.
+const PEER_TIMEOUT: Duration = Duration::from_millis(500);
 
 static SOCKET_PATH: OnceLock<CString> = OnceLock::new();
 
@@ -82,6 +88,7 @@ pub fn run() -> Result<()> {
         hello: Mutex::new(None),
         detection: Mutex::new(Detection::default()),
         active_connections: AtomicUsize::new(0),
+        socket: sock_path.clone(),
     });
 
     {
@@ -157,7 +164,13 @@ fn handle_event(shared: &Arc<Shared>, paths: &Paths, event: &str, msg: &Value) {
             let email = str_field("email");
             let detection = profile::detect(&paths.home, email.as_deref());
             let disk_version = disk_version(&paths.extension_dir());
-            let welcome = welcome(&detection, &hello, disk_version.as_deref());
+            let suggested = suggest_name(paths, &shared.socket, &detection, &hello);
+            let welcome = welcome(
+                &detection,
+                &hello,
+                disk_version.as_deref(),
+                suggested.as_deref(),
+            );
             log!(
                 "hello from instance {:?} (extension {:?}); browser {:?}, profile {:?}",
                 hello.instance_id,
@@ -172,13 +185,7 @@ fn handle_event(shared: &Arc<Shared>, paths: &Paths, event: &str, msg: &Value) {
                 log!("sending welcome: {e}");
             }
             if undetected {
-                retry_detection(
-                    shared.clone(),
-                    paths.home.clone(),
-                    email,
-                    hello,
-                    disk_version,
-                );
+                retry_detection(shared.clone(), paths.clone(), email, hello, disk_version);
             }
         }
         "renamed" => {
@@ -195,7 +202,7 @@ fn handle_event(shared: &Arc<Shared>, paths: &Paths, event: &str, msg: &Value) {
 /// send a second `welcome` so the extension can name itself.
 fn retry_detection(
     shared: Arc<Shared>,
-    home: PathBuf,
+    paths: Paths,
     email: Option<String>,
     hello: Hello,
     disk_version: Option<String>,
@@ -206,12 +213,18 @@ fn retry_detection(
             if !shared.connected.load(Ordering::SeqCst) {
                 return;
             }
-            let detection = profile::detect(&home, email.as_deref());
+            let detection = profile::detect(&paths.home, email.as_deref());
             if detection.profile_name.is_none() {
                 continue;
             }
             log!("profile detected on retry: {:?}", detection.profile_name);
-            let welcome = welcome(&detection, &hello, disk_version.as_deref());
+            let suggested = suggest_name(&paths, &shared.socket, &detection, &hello);
+            let welcome = welcome(
+                &detection,
+                &hello,
+                disk_version.as_deref(),
+                suggested.as_deref(),
+            );
             *shared.detection.lock().unwrap() = detection;
             if let Err(e) = send_to_extension(&shared, &welcome) {
                 log!("sending welcome: {e}");
@@ -221,7 +234,24 @@ fn retry_detection(
     });
 }
 
-fn welcome(d: &Detection, hello: &Hello, disk_version: Option<&str>) -> Value {
+/// `suggestedName`: the profile name's slug, unique among the other instances
+/// connected right now (asked through their hosts' sockets).
+fn suggest_name(paths: &Paths, own_socket: &Path, d: &Detection, hello: &Hello) -> Option<String> {
+    d.profile_name.as_ref()?;
+    let taken: Vec<String> = client::discover_except(paths, Some(own_socket), Some(PEER_TIMEOUT))
+        .into_iter()
+        .filter(|i| hello.instance_id.as_deref() != Some(i.info.instance_id.as_str()))
+        .filter_map(|i| i.info.name)
+        .collect();
+    profile::suggest_name(d.profile_name.as_deref(), d.browser.as_deref(), &taken)
+}
+
+fn welcome(
+    d: &Detection,
+    hello: &Hello,
+    disk_version: Option<&str>,
+    suggested_name: Option<&str>,
+) -> Value {
     let reload = disk_version.is_some_and(|v| Some(v) != hello.extension_version.as_deref());
     json!({
         "event": "welcome",
@@ -229,6 +259,7 @@ fn welcome(d: &Detection, hello: &Hello, disk_version: Option<&str>) -> Value {
         "browser": d.browser,
         "profileName": d.profile_name,
         "profileCandidates": d.profile_candidates,
+        "suggestedName": suggested_name,
         "reload": reload,
         "diskVersion": disk_version,
     })
@@ -369,13 +400,15 @@ mod tests {
             name: None,
             extension_version: Some("0.1.0".into()),
         };
-        let w = welcome(&d, &hello, Some("0.1.0"));
+        let w = welcome(&d, &hello, Some("0.1.0"), Some("work-brave"));
         assert_eq!(w["reload"], false);
+        assert_eq!(w["suggestedName"], "work-brave");
         assert_eq!(w["diskVersion"], "0.1.0");
         assert_eq!(w["profileCandidates"], json!(["work", "personal"]));
-        assert_eq!(welcome(&d, &hello, Some("0.2.0"))["reload"], true);
-        let w = welcome(&d, &hello, None);
+        assert_eq!(welcome(&d, &hello, Some("0.2.0"), None)["reload"], true);
+        let w = welcome(&d, &hello, None, None);
         assert_eq!(w["reload"], false);
         assert_eq!(w["diskVersion"], Value::Null);
+        assert_eq!(w["suggestedName"], Value::Null);
     }
 }

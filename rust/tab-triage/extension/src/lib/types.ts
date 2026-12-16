@@ -184,6 +184,8 @@ export interface GroupInfo {
 
 export interface Snapshot {
   capturedAt: number;
+  /** Per-browser-run id; batch.submit's `expect` is checked against it. */
+  browserRun: string;
   windows: WindowInfo[];
   groups: GroupInfo[];
   tabs: Tab[];
@@ -223,6 +225,7 @@ export type ErrorCode =
   | "invalid_params"
   | "not_found"
   | "not_loaded"
+  | "stale"
   | "not_pending"
   | "unsupported"
   | "extension_disconnected"

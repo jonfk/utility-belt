@@ -1,5 +1,6 @@
 {
   "capturedAt": 1797430000000,
+  "browserRun": "run-1",
   "windows": [
     {"id": 1, "focused": true, "state": "normal", "type": "normal", "incognito": false, "tabCount": 3},
     {"id": 2, "focused": false, "state": "minimized", "type": "normal", "incognito": false, "tabCount": 1}

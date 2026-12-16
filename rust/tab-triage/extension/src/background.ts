@@ -1,5 +1,5 @@
 // tab-triage service worker: native connection, RPC dispatch, ledger, expiry, badge.
-import { markBrowserRestart } from "./lib/batches";
+import { markBrowserRestart, retargetTabId } from "./lib/batches";
 import {
   ledgerOnActivated,
   ledgerOnCreated,
@@ -10,6 +10,7 @@ import {
   tabUrl,
 } from "./lib/snapshot";
 import type { Ledger, RpcRequestMessage, RpcResponseMessage } from "./lib/types";
+import { boot, bootId } from "./bg/boot";
 import { connect, setDispatcher, toWireError } from "./bg/native";
 import { dispatch, openReview } from "./bg/rpc";
 import {
@@ -23,6 +24,7 @@ import {
   putBatches,
   putLedger,
   serialize,
+  takeReopenReview,
 } from "./bg/store";
 import { checkWaiters } from "./bg/waiters";
 
@@ -67,32 +69,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // ---------------------------------------------------------------- ledger
 
-/**
- * Per-browser-run id. chrome.storage.session is cleared when the browser
- * restarts (and when the extension is reloaded or updated); `fresh` is true in
- * the first worker of such a run.
- */
-interface Boot {
-  id: string;
-  fresh: boolean;
-}
-let bootPromise: Promise<Boot> | null = null;
-function boot(): Promise<Boot> {
-  bootPromise ??= (async () => {
-    try {
-      const got = await chrome.storage.session.get("bootId");
-      if (typeof got.bootId === "string") return { id: got.bootId, fresh: false };
-      const id = crypto.randomUUID();
-      await chrome.storage.session.set({ bootId: id });
-      return { id, fresh: true };
-    } catch {
-      return { id: "unknown", fresh: false };
-    }
-  })();
-  return bootPromise;
-}
-const bootId = async () => (await boot()).id;
-
 function updateLedger(fn: (l: Ledger, boot: string) => Ledger | Promise<Ledger>): void {
   void serialize(async () => {
     const before = await getLedger();
@@ -135,7 +111,18 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 chrome.tabs.onRemoved.addListener((tabId) => updateLedger((l) => ledgerOnRemoved(l, tabId)));
-chrome.tabs.onReplaced.addListener((added, removed) => updateLedger((l) => ledgerOnReplaced(l, added, removed)));
+chrome.tabs.onReplaced.addListener((added, removed) => {
+  updateLedger((l) => ledgerOnReplaced(l, added, removed));
+  // Pending proposals and undoable batches follow the tab to its new id.
+  void serialize(async () => {
+    const sessions = await getSessions();
+    for (const s of sessions) {
+      if (s.counts && s.counts.pending + s.counts.applied + s.counts.accepted === 0) continue;
+      const res = retargetTabId(await getBatches(s.id), removed, added);
+      if (res.changed) await putBatches(s.id, res.batches, sessions);
+    }
+  }).catch((e) => console.warn("batch tab-id update failed", e));
+});
 
 // ------------------------------------------------------------- lifecycle
 
@@ -253,8 +240,14 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
 
 // -------------------------------------------------------------- startup
 
+/** After a self-reload (see native.ts) the review page that was open comes back. */
+async function reopenReviewAfterReload(): Promise<void> {
+  if (await takeReopenReview()) await openReview();
+}
+
 ensureAlarm();
 void serialize(getInstance);
 void detectRestart().catch((e) => console.warn("restart detection failed", e));
+void reopenReviewAfterReload().catch((e) => console.warn("reopening the review page failed", e));
 connect();
 scheduleBadge();

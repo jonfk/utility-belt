@@ -308,6 +308,25 @@ export function canUndo(batch: Batch): boolean {
   return (batch.status === "applied" || batch.status === "accepted") && batch.undoable;
 }
 
+/**
+ * The browser replaced tab `removed` with `added` (chrome.tabs.onReplaced):
+ * items of pending and still-undoable batches follow it to the new id.
+ */
+export function retargetTabId(
+  batches: readonly Batch[],
+  removed: number,
+  added: number,
+): { batches: Batch[]; changed: boolean } {
+  let changed = false;
+  const out = batches.map((b) => {
+    if (b.status !== "pending" && !canUndo(b)) return b;
+    if (!b.items.some((i) => i.tabId === removed)) return b;
+    changed = true;
+    return { ...b, items: b.items.map((i) => (i.tabId === removed ? { ...i, tabId: added } : i)) };
+  });
+  return { batches: out, changed };
+}
+
 /** Whether an executed batch actually changed anything that can be reversed. */
 export function hasUndoableEffect(batch: Batch): boolean {
   if (isGroupLevel(batch.action)) return batch.undo?.prevGroup !== undefined;

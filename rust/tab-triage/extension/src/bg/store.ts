@@ -18,6 +18,7 @@ export const KEYS = {
   ledger: "ledger",
   connection: "connection",
   reload: "reloadedForDiskVersion",
+  reopenReview: "reopenReviewAfterReload",
   batches: (sessionId: string) => `batches:${sessionId}`,
 } as const;
 
@@ -89,6 +90,18 @@ export async function getReloadMarker(): Promise<{ has: boolean; value: string |
 }
 export async function putReloadMarker(value: string | null): Promise<void> {
   await set({ [KEYS.reload]: value });
+}
+
+/** Asks the next worker to open the review page (set just before a self-reload). */
+export async function markReopenReview(): Promise<void> {
+  await set({ [KEYS.reopenReview]: true });
+}
+/** Whether the review page should be reopened; clears the flag first so a failure cannot loop. */
+export async function takeReopenReview(): Promise<boolean> {
+  const got = await chrome.storage.local.get(KEYS.reopenReview);
+  if (got[KEYS.reopenReview] !== true) return false;
+  await chrome.storage.local.remove(KEYS.reopenReview);
+  return true;
 }
 
 export async function getLedger(): Promise<Ledger> {

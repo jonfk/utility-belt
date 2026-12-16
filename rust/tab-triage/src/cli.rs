@@ -9,11 +9,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::actions::{self, ActionCmd};
-use crate::client::{self, Instance};
+use crate::client::{self, Instance, RpcError};
 use crate::format::{self, ContextFile, SnapshotHeader, now_ms};
 use crate::install;
 use crate::model::{Batch, BookmarkNode, Content, Session, SessionSummary, Snapshot, WaitResult};
 use crate::paths::{Paths, VERSION};
+use crate::snapshot_cache::{self, SnapshotCache};
 
 /// Read and organize browser tabs through the tab-triage extension.
 ///
@@ -152,16 +153,24 @@ pub enum SkillCmd {
     Show,
 }
 
+// --file and an action subcommand exclude each other (checked in `submit`);
+// --force goes with either.
 #[derive(Debug, clap::Args)]
-#[command(args_conflicts_with_subcommands = true)]
 pub struct SubmitArgs {
     /// Read a BatchInput object or array from a file ("-" for stdin).
     #[arg(long, value_name = "PATH")]
     pub file: Option<String>,
 
+    /// Act even if the tabs changed since the last snapshot (send no `expect`).
+    #[arg(long, global = true)]
+    pub force: bool,
+
     #[command(subcommand)]
     pub action: Option<ActionCmd>,
 }
+
+const STALE_HINT: &str =
+    "take a new snapshot (tab-triage snapshot) and decide again, or pass --force to act anyway";
 
 struct Ctx {
     paths: Paths,
@@ -413,6 +422,16 @@ fn instances(ctx: &Ctx) -> Result<()> {
                 "  warning: host {host} differs from this CLI ({VERSION}); restart the browser to respawn the host"
             );
         }
+        if let Some(name) = &info.name
+            && all.iter().any(|o| {
+                o.info.instance_id != info.instance_id && o.info.name.as_ref() == Some(name)
+            })
+        {
+            let prefix: String = info.instance_id.chars().take(8).collect();
+            println!(
+                "  warning: another connected instance is also named {name}; give this one its own name with `tab-triage -i {prefix} rename <name>`"
+            );
+        }
     }
     Ok(())
 }
@@ -424,6 +443,10 @@ fn read_context(path: PathBuf) -> (PathBuf, Option<String>) {
 
 fn snapshot(ctx: &Ctx, now: f64) -> Result<()> {
     let (inst, v) = ctx.call("snapshot", json!({}))?;
+    let cache = SnapshotCache::from_snapshot(&v);
+    if let Err(e) = snapshot_cache::save(&ctx.paths, &inst.info.instance_id, &cache) {
+        eprintln!("note: could not save the snapshot for the stale-tab check: {e:#}");
+    }
     let key = inst.info.key();
     let dir = ctx.paths.instance_dir(&key);
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -496,16 +519,25 @@ fn submit(ctx: &Ctx, mode: &str, args: SubmitArgs) -> Result<()> {
             "give an action (close, bookmark, group, ungroup, update-group, move, move-group) or --file"
         ),
     };
-    ctx.run(
-        "batch.submit",
-        json!({"mode": mode, "batches": batches}),
-        |list: Vec<Batch>| {
-            list.iter()
-                .map(format::submitted_batch)
-                .collect::<Vec<_>>()
-                .join("\n")
-        },
-    )
+    let inst = ctx.select()?;
+    let mut params = json!({"mode": mode, "batches": batches});
+    if !args.force
+        && let Some(cache) = snapshot_cache::load(&ctx.paths, &inst.info.instance_id)
+    {
+        params["expect"] = cache.expect_for(&batches);
+    }
+    let v = client::call(&inst.socket, "batch.submit", params).map_err(|e| {
+        match e.downcast_ref::<RpcError>() {
+            Some(rpc) if rpc.code == "stale" => anyhow::anyhow!("{rpc}\n{STALE_HINT}"),
+            _ => e,
+        }
+    })?;
+    ctx.print(v, |list: Vec<Batch>| {
+        list.iter()
+            .map(format::submitted_batch)
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 fn paths(ctx: &Ctx) -> Result<()> {

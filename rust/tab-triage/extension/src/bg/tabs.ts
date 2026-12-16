@@ -36,6 +36,15 @@ export async function tabOrNull(tabId: number): Promise<chrome.tabs.Tab | null> 
   }
 }
 
+export const REVIEW_PATH = "review.html";
+
+/** The open tab showing the extension's review page, if any. */
+export async function findReviewTab(): Promise<chrome.tabs.Tab | null> {
+  const url = chrome.runtime.getURL(REVIEW_PATH);
+  const tabs = await chrome.tabs.query({});
+  return tabs.find((t) => (t.url ?? t.pendingUrl ?? "").split(/[?#]/)[0] === url) ?? null;
+}
+
 export async function windowExists(windowId: number | undefined): Promise<boolean> {
   if (windowId === undefined) return false;
   try {

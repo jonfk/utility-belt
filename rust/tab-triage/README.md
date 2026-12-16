@@ -75,9 +75,10 @@ Ask your agent to triage your tabs; the skill takes it from there. A run:
 4. Or tell the agent which proposals to accept; it resolves them for you, and
    the page records that the agent did it.
 
-Pending proposals are rejected automatically when a new session starts, when
-the browser restarts, and after 24 hours, so a stale proposal never acts on a
-browser that has moved on. `tab-triage sessions` and `tab-triage session show
+Pending proposals expire when a new session starts, when the browser
+restarts, and after 24 hours, so a stale proposal never acts on a browser that
+has moved on. For the same reason `apply` and `propose` refuse to act on a tab
+that has navigated since the agent's last snapshot, or after a browser restart. `tab-triage sessions` and `tab-triage session show
 <id>` show past runs.
 
 ## Preferences and memory

@@ -4,6 +4,7 @@ use std::fmt;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -81,7 +82,7 @@ impl InstanceInfo {
     }
 }
 
-fn is_safe_segment(s: &str) -> bool {
+pub fn is_safe_segment(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\0')
 }
 
@@ -95,6 +96,16 @@ pub struct Instance {
 /// are deleted. Hosts that answer `whoami` with an error are reported on
 /// stderr and skipped.
 pub fn discover(paths: &Paths) -> Vec<Instance> {
+    discover_except(paths, None, None)
+}
+
+/// `discover`, skipping the socket `skip` (a host's own) and bounding each
+/// `whoami` exchange by `timeout`, so a hung peer cannot stall the caller.
+pub fn discover_except(
+    paths: &Paths,
+    skip: Option<&Path>,
+    timeout: Option<Duration>,
+) -> Vec<Instance> {
     let Ok(entries) = std::fs::read_dir(paths.run_dir()) else {
         return Vec::new();
     };
@@ -106,6 +117,9 @@ pub fn discover(paths: &Paths) -> Vec<Instance> {
     socks.sort();
     let mut out = Vec::new();
     for sock in socks {
+        if skip.is_some_and(|s| s == sock) {
+            continue;
+        }
         let stream = match UnixStream::connect(&sock) {
             Ok(s) => s,
             Err(e)
@@ -122,6 +136,14 @@ pub fn discover(paths: &Paths) -> Vec<Instance> {
                 continue;
             }
         };
+        if timeout.is_some()
+            && let Err(e) = stream
+                .set_read_timeout(timeout)
+                .and_then(|()| stream.set_write_timeout(timeout))
+        {
+            eprintln!("note: skipping {}: {e}", sock.display());
+            continue;
+        }
         match call_on(stream, "whoami", json!({}))
             .and_then(|v| serde_json::from_value::<InstanceInfo>(v).map_err(Into::into))
         {

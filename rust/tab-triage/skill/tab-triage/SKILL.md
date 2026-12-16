@@ -10,7 +10,7 @@ Triage the user's tab pile through `tab-triage`, a CLI that talks to an extensio
 - **Instance**: one browser profile running the extension. `tab-triage instances` lists them; `-i <name>` selects one. Triage one instance per run. When several are connected and the user named none, ask which.
 - **Batch**: one action over a set of tabs, with a rationale. `apply` executes a batch now. `propose` queues it on the user's review page. Either way it is journaled and `undo` reverses it.
 - **Session**: one triage run. `session start` opens one and expires every proposal still pending from earlier sessions. Pending proposals also expire after 24 hours and when the browser restarts; an expired proposal means the work is redone from a fresh snapshot.
-- **Tab ids** hold only for the current browser run. Take them from the latest snapshot.
+- **Tab ids** hold only for the current browser run. Take them from the latest snapshot. `apply` and `propose` fail with `stale` when a tab has navigated or the browser has restarted since your last snapshot; take a new one and decide again.
 
 ## Steps
 
@@ -19,7 +19,7 @@ Triage the user's tab pile through `tab-triage`, a CLI that talks to an extensio
 3. **Sort every tab** into one of three piles: apply now, propose, or leave. Use the steering below, and gather evidence wherever a title and URL do not settle it. Done when every tab in the snapshot sits in exactly one pile.
 4. **Apply** the first pile, batch by batch.
 5. **Propose** the second pile, batch by batch.
-6. **Hand over.** Tell the user what you applied (counts per kind of action) and how many proposals wait, run `tab-triage review` to open the review page, then `tab-triage wait`. The user either decides on the page, or tells you in conversation what to accept and reject, which you carry out with `tab-triage resolve`.
+6. **Hand over.** Tell the user what you applied (counts per kind of action) and how many proposals wait, run `tab-triage review` to open the review page, then `tab-triage wait`. The user either decides on the page, or tells you in conversation what to accept and reject, which you carry out with `tab-triage resolve`. `wait` ending with `reason: timeout` means the user has not finished: the proposals are still undecided. Where your harness can run a command in the background and wake you when it exits, run `wait` that way with a long `--timeout`; otherwise end your turn and read the outcome when the user says they are done.
 7. **Close the loop** once nothing is pending. Read the outcome with `tab-triage session show`. Treat each note the user left as an instruction: re-propose differently, apply what they asked, or drop it. Update memory if a decision revealed a standing preference. Report what was closed, bookmarked and grouped, and what remains open and why.
 
 ## Steering
@@ -75,7 +75,7 @@ A batch is what the user accepts or rejects at a glance, so give each one a sing
 
 ## Memory
 
-The snapshot prints the path of `MEMORY.md` for this instance. It is yours to edit, and it is read at the start of every future run, so keep it short. A line earns its place when a decision or note shows a preference certain to apply again, for example "Grafana dashboards: keep open". One line per preference. Merge and rewrite instead of appending, and delete a line the user has since contradicted. What happened in this session stays in the session.
+The snapshot prints the path of `MEMORY.md` for this instance. It is yours to edit, and it is read at the start of every future run, so keep it short. Only what the user decided counts as evidence: a batch they accepted, rejected or edited, or a note they wrote. A proposal that is `expired`, `withdrawn` or still `pending` records no opinion. A line earns its place when a decision or note shows a preference certain to apply again, for example "Grafana dashboards: keep open". One line per preference. Merge and rewrite instead of appending, and delete a line the user has since contradicted. What happened in this session stays in the session.
 
 The `AGENTS.md` files shown in the snapshot belong to the user. Suggest a line to them; they edit it.
 

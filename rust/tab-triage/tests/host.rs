@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 const BIN: &str = env!("CARGO_BIN_EXE_tab-triage");
 const ORIGIN: &str = "chrome-extension://ihmponcgnbngijahkglpbjdnlcgjiaah/";
 const SNAPSHOT: &str = include_str!("fixtures/snapshot.json");
+const INSTANCE_ID: &str = "4f1c2b9e-0000-4000-8000-000000000001";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -92,13 +93,16 @@ fn run_ok(home: &Path, args: &[&str]) -> String {
 
 /// The fake extension: answers relayed requests. Two `content` requests are
 /// held until both arrived and then answered in reverse order, so each CLI
-/// only gets the right text if the host routes replies by id.
+/// only gets the right text if the host routes replies by id. A submit whose
+/// `expect` lists tab 103 is refused as `stale`. Returns the methods seen and
+/// the params of every `batch.submit`.
 fn fake_extension(
     mut from_host: ChildStdout,
     to_host: Arc<Mutex<Option<ChildStdin>>>,
-) -> JoinHandle<Vec<String>> {
+) -> JoinHandle<(Vec<String>, Vec<Value>)> {
     std::thread::spawn(move || {
         let mut methods = Vec::new();
+        let mut submits = Vec::new();
         let mut held: Vec<(Value, i64)> = Vec::new();
         let mut batch_counter = 0;
         let send = |v: Value| {
@@ -117,6 +121,12 @@ fn fake_extension(
                     send(json!({"id": id, "result": snap}));
                 }
                 "batch.submit" => {
+                    submits.push(params.clone());
+                    if !params["expect"]["urls"]["103"].is_null() {
+                        send(json!({"id": id, "error": {"code": "stale", "message":
+                            "1 tab changed since the snapshot:\n  tab 103: expected https://example.com/a, now https://example.com/b"}}));
+                        continue;
+                    }
                     let mode = params["mode"].as_str().unwrap();
                     let batches: Vec<Value> = params["batches"]
                         .as_array()
@@ -165,7 +175,7 @@ fn fake_extension(
                 }
             }
         }
-        methods
+        (methods, submits)
     })
 }
 
@@ -196,7 +206,7 @@ fn host_relays_cli_requests() {
 
     write_frame(
         &mut stdin,
-        &json!({"event": "hello", "instanceId": "4f1c2b9e-0000-4000-8000-000000000001", "name": "work",
+        &json!({"event": "hello", "instanceId": INSTANCE_ID, "name": "work",
                 "extensionVersion": "0.1.0", "email": null, "userAgent": "test"}),
     );
     let welcome = read_frame(&mut stdout).expect("welcome");
@@ -205,6 +215,8 @@ fn host_relays_cli_requests() {
     assert_eq!(welcome["reload"], false);
     assert_eq!(welcome["diskVersion"], Value::Null);
     assert!(welcome["profileCandidates"].is_array());
+    // No profile detected (the parent is not a browser), so nothing to suggest.
+    assert_eq!(welcome["suggestedName"], Value::Null);
 
     let to_host = Arc::new(Mutex::new(Some(stdin)));
     let ext = fake_extension(stdout, to_host.clone());
@@ -249,6 +261,17 @@ fn host_relays_cli_requests() {
     assert!(out.contains("    101 | Terraform docs | "), "{out}");
     assert!(config.join("work").is_dir());
     assert!(!config.join("work/MEMORY.md").exists());
+    // What the snapshot showed is kept for the stale-tab check.
+    let snapshots = home.0.join(".local/state/tab-triage/snapshots");
+    let cached: Value = serde_json::from_slice(
+        &std::fs::read(snapshots.join(format!("{INSTANCE_ID}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cached["browserRun"], "run-1");
+    assert_eq!(cached["urls"]["102"], "https://example.com/a#x");
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&snapshots).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
 
     let out = run_ok(&home.0, &["-i", "wo", "--json", "snapshot"]);
     let v: Value = serde_json::from_str(&out).unwrap();
@@ -313,6 +336,39 @@ fn host_relays_cli_requests() {
         "{err}"
     );
 
+    // A tab that changed since the snapshot: the extension's message, then a hint.
+    let child = cli(&home.0)
+        .args(["propose", "close", "--why", "r", "103"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = wait_output(child, "propose stale");
+    assert!(!out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.ends_with(
+            "tab 103: expected https://example.com/a, now https://example.com/b\n\
+             take a new snapshot (tab-triage snapshot) and decide again, or pass --force to act anyway\n"
+        ),
+        "{err}"
+    );
+    // --force (before or after the action) sends no expect.
+    assert_eq!(
+        run_ok(
+            &home.0,
+            &["propose", "--force", "close", "--why", "r", "103"]
+        ),
+        "b4 pending close: 1 tab\n"
+    );
+    assert_eq!(
+        run_ok(&home.0, &["apply", "close", "--force", "--why", "r", "103"]),
+        "b5 applied close: 1 tab\n"
+    );
+    // No saved snapshot: no expect.
+    std::fs::remove_dir_all(&snapshots).unwrap();
+    run_ok(&home.0, &["propose", "close", "--why", "r", "101"]);
+
     // Unknown methods come back as errors with a non-zero exit.
     let child = cli(&home.0)
         .args(["review"])
@@ -350,6 +406,42 @@ fn host_relays_cli_requests() {
     assert_eq!(run_ok(&home.0, &["rename", "home"]), "renamed to home\n");
     assert!(run_ok(&home.0, &["instances"]).starts_with("home | "));
 
+    // A second instance with the same name: `instances` warns about both.
+    let mut other = Command::new(BIN)
+        .arg(ORIGIN)
+        .env("HOME", &home.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut other_in = other.stdin.take().unwrap();
+    let mut other_out = other.stdout.take().unwrap();
+    write_frame(
+        &mut other_in,
+        &json!({"event": "hello", "instanceId": "9d8e7f60-0000-4000-8000-000000000002", "name": "home",
+                "extensionVersion": "0.1.0", "email": null, "userAgent": "test"}),
+    );
+    assert_eq!(
+        read_frame(&mut other_out).expect("welcome")["event"],
+        "welcome"
+    );
+    let other_sock = home.run_dir().join(format!("{}.sock", other.id()));
+    while !other_sock.exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out = run_ok(&home.0, &["instances"]);
+    assert!(
+        out.contains("another connected instance is also named home; give this one its own name with `tab-triage -i 4f1c2b9e rename <name>`"),
+        "{out}"
+    );
+    assert!(
+        out.contains("`tab-triage -i 9d8e7f60 rename <name>`"),
+        "{out}"
+    );
+    drop(other_in);
+    assert!(wait_output(other, "second host").status.success());
+
     // Browser closes the port: the host exits and removes its socket.
     drop(to_host.lock().unwrap().take());
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -365,11 +457,29 @@ fn host_relays_cli_requests() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!sock.exists(), "socket not removed on exit");
-    let methods = ext.join().unwrap();
+    let (methods, submits) = ext.join().unwrap();
     assert!(
         !methods.contains(&"whoami".to_string()),
         "whoami must be answered by the host"
     );
+
+    // After a snapshot, submits carry what it showed for exactly the named tabs.
+    let expects: Vec<&Value> = submits.iter().map(|p| &p["expect"]).collect();
+    assert_eq!(
+        *expects[0],
+        json!({"browserRun": "run-1", "urls": {
+            "101": "https://developer.hashicorp.com/terraform",
+            "102": "https://example.com/a#x"}})
+    );
+    assert_eq!(
+        *expects[1],
+        json!({"browserRun": "run-1", "urls": {"101": "https://developer.hashicorp.com/terraform"}})
+    );
+    assert_eq!(expects[2]["urls"]["103"], "https://example.com/a");
+    assert_eq!(expects[3], &Value::Null, "--force sends no expect");
+    assert_eq!(expects[4], &Value::Null, "--force sends no expect");
+    assert_eq!(expects[5], &Value::Null, "no saved snapshot, no expect");
+    assert_eq!(submits.len(), 6);
 
     let out = run_ok(&home.0, &["instances"]);
     assert!(out.starts_with("no instances connected"), "{out}");

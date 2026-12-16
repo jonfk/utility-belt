@@ -85,6 +85,7 @@ export function buildTab(raw: RawTab, ledger: LedgerEntry | undefined, history: 
 
 export interface SnapshotInputs {
   now: number;
+  browserRun: string;
   windows: readonly RawWindow[];
   groups: readonly RawGroup[];
   tabs: readonly RawTab[];
@@ -125,6 +126,7 @@ export function assembleSnapshot(inp: SnapshotInputs): Snapshot {
   }));
   return {
     capturedAt: inp.now,
+    browserRun: inp.browserRun,
     windows,
     groups,
     tabs,

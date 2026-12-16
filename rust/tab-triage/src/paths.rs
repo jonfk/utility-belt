@@ -34,6 +34,11 @@ impl Paths {
         self.home.join(".local/state/tab-triage/run")
     }
 
+    /// What the last `snapshot` showed, per instance id (for `batch.submit`'s `expect`).
+    pub fn snapshots_dir(&self) -> PathBuf {
+        self.home.join(".local/state/tab-triage/snapshots")
+    }
+
     pub fn extension_dir(&self) -> PathBuf {
         self.home.join(".local/share/tab-triage/extension")
     }

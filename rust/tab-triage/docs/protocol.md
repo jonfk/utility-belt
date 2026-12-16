@@ -61,9 +61,14 @@ Events have no `id`:
 - extension → host, once per connection, first message:
   `{"event": "hello", "instanceId": "<uuid>", "name": "<name or null>", "extensionVersion": "0.1.0", "email": "<signed-in email or null>", "userAgent": "<navigator.userAgent>"}`
 - host → extension, in reply:
-  `{"event": "welcome", "hostVersion": "0.1.0", "browser": "Google Chrome", "profileName": "<detected or null>", "profileCandidates": ["work", "personal"], "reload": false, "diskVersion": "0.1.0"}`
+  `{"event": "welcome", "hostVersion": "0.1.0", "browser": "Google Chrome", "profileName": "<detected or null>", "profileCandidates": ["work", "personal"], "suggestedName": "work", "reload": false, "diskVersion": "0.1.0"}`
   - `profileName` is set when the host could tell which profile it runs in.
     The extension uses it as the default instance name when none is stored.
+  - `suggestedName` is the slug of `profileName`, made unique among the
+    instances connected right now: if another instance already has that name
+    the browser is appended (`personal-brave`), then a number. Null when
+    `profileName` is null. Two instances must not share a name, because the
+    name addresses the instance and names its context directory.
   - `profileCandidates` is every profile name of that browser; the review page
     offers them when `profileName` is null and no name is stored.
   - `diskVersion` is the version in the unpacked extension's manifest on disk
@@ -82,7 +87,8 @@ Events have no `id`:
 ### Error codes
 
 `unknown_method`, `invalid_params`, `not_found` (tab, batch, session, group),
-`not_loaded` (content of an unloaded tab without `load`), `not_pending`
+`not_loaded` (content of an unloaded tab without `load`), `stale` (a submitted
+batch names a tab that is not what the caller last saw), `not_pending`
 (resolving a batch that isn't pending), `unsupported` (browser lacks the API,
 e.g. tab groups), `extension_disconnected` (host-generated), `internal`.
 
@@ -110,6 +116,7 @@ Name is slugged by the extension: lowercase, `[a-z0-9-]`, other runs → `-`.
 ```json
 {
   "capturedAt": 1797430000000,
+  "browserRun": "<random id, new each time the browser starts>",
   "windows": [{"id": 1, "focused": true, "state": "normal", "type": "normal", "incognito": false, "tabCount": 120}],
   "groups": [{"id": 12, "windowId": 1, "title": "Terraform", "color": "blue", "collapsed": false, "tabCount": 9}],
   "tabs": [Tab],
@@ -117,6 +124,10 @@ Name is slugged by the extension: lowercase, `[a-z0-9-]`, other runs → `-`.
   "session": SessionSummary | null
 }
 ```
+
+Tab, window and group ids are only unique within one browser run, and a tab
+can navigate between a snapshot and an action. `browserRun` plus each tab's
+`url` are what `batch.submit`'s `expect` checks against.
 
 `duplicates` lists sets of tab ids whose URLs are equal after dropping the
 `#fragment`. `session` is the current session, if any. The extension's own
@@ -263,12 +274,23 @@ URL differs from the captured `url` → `skipped_changed`; otherwise the action
 runs. Unselected items → `skipped_unselected`. Undo data is stored with the
 item but is not part of the wire format.
 
+When the browser replaces a tab's id (`chrome.tabs.onReplaced`, which can
+happen when a tab is discarded), the new id is written into the ledger and into
+the items of every batch that is still pending or undoable.
+
 Methods:
 
-- `batch.submit` `{mode: "apply" | "propose", batches: [BatchInput]}` → Batch[].
+- `batch.submit` `{mode: "apply" | "propose", batches: [BatchInput], expect?: {browserRun?: string, urls?: {"<tabId>": "<url>"}}}` → Batch[].
   Uses the current session, creating one (untitled) if none exists. A batch
   naming a tab id that doesn't exist fails the whole call with `not_found`
   before anything is executed.
+
+  `expect` is what the caller last saw. If `browserRun` differs from the
+  current run, or any tab named in a batch has an entry in `urls` that differs
+  from its current URL (fragments ignored), the whole call fails with `stale`
+  before anything is executed, and the message lists the tabs. The CLI fills
+  `expect` from the last snapshot it printed for that instance, so an agent
+  acting on an old snapshot cannot close a tab the user has since reused.
 - `batch.list` `{sessionId?: string, status?: string}` → Batch[].
 - `batch.resolve` `{batchId, decision: "accept" | "reject", excludeTabIds?: number[], note?: string, action?: Action}` → Batch.
   The same code path as the review page buttons, with `resolvedBy: "agent"`.

@@ -17,10 +17,12 @@ import {
 } from "../lib/batches";
 import { mapBookmarkTree, type RawBookmarkNode } from "../lib/bookmarks";
 import { collapseBlankLines, isScriptableUrl, truncate } from "../lib/content";
+import { parseExpect, staleMessage, type Expect } from "../lib/expect";
 import { slugify } from "../lib/slug";
 import { assembleSnapshot, tabUrl, type RawGroup } from "../lib/snapshot";
 import type { Actor, Batch, BatchInput, Item, Session, SessionRecord, Snapshot } from "../lib/types";
 import { RpcError } from "../lib/types";
+import { bootId } from "./boot";
 import { checkSupported, executeBatch, undoBatch } from "./execute";
 import { historyFor } from "./history";
 import { sendEvent } from "./native";
@@ -40,7 +42,15 @@ import {
   putSessions,
   serialize,
 } from "./store";
-import { errorMessage, groupOrNull, groupsSupported, tabOrNull, windowExists } from "./tabs";
+import {
+  errorMessage,
+  findReviewTab,
+  groupOrNull,
+  groupsSupported,
+  REVIEW_PATH,
+  tabOrNull,
+  windowExists,
+} from "./tabs";
 import { addWaiter, readyReason } from "./waiters";
 
 type Params = Record<string, unknown>;
@@ -61,8 +71,6 @@ function optString(p: Params, key: string): string | undefined {
 function wireSession(s: Session): Session {
   return { ...s, batches: s.batches.map(toWireBatch) };
 }
-
-export const REVIEW_PATH = "review.html";
 
 export async function dispatch(method: string, rawParams: unknown, actor: Actor): Promise<unknown> {
   try {
@@ -154,12 +162,13 @@ async function readCurrentSummary() {
 }
 
 async function snapshot(): Promise<Snapshot> {
-  const [windows, tabs, groups, ledger, session] = await Promise.all([
+  const [windows, tabs, groups, ledger, session, browserRun] = await Promise.all([
     chrome.windows.getAll({}),
     chrome.tabs.query({}),
     groupsSupported() ? chrome.tabGroups.query({}).catch(() => [] as chrome.tabGroups.TabGroup[]) : Promise.resolve([]),
     getLedger(),
     readCurrentSummary(),
+    bootId(),
   ]);
   // The extension's own pages (the review page) are not tabs to triage.
   const own = chrome.runtime.getURL("");
@@ -167,6 +176,7 @@ async function snapshot(): Promise<Snapshot> {
   const history = await historyFor(triageable.map(tabUrl));
   return assembleSnapshot({
     now: Date.now(),
+    browserRun,
     windows,
     groups: groups as RawGroup[],
     tabs: triageable,
@@ -393,13 +403,29 @@ async function validateTargets(input: BatchInput): Promise<void> {
   }
 }
 
+/** Fails with `stale` when the caller's view of the named tabs is out of date. */
+async function checkExpect(expect: Expect | undefined, inputs: readonly BatchInput[]): Promise<void> {
+  if (!expect) return;
+  const current = new Map<number, string>();
+  for (const id of inputs.flatMap((i) => i.tabs ?? [])) {
+    if (current.has(id) || expect.urls?.[String(id)] === undefined) continue;
+    const tab = await tabOrNull(id);
+    if (!tab) throw new RpcError("not_found", `no tab ${id}`);
+    current.set(id, tabUrl(tab));
+  }
+  const message = staleMessage(expect, await bootId(), current);
+  if (message) throw new RpcError("stale", message);
+}
+
 async function batchSubmit(p: Params): Promise<Batch[]> {
   const mode = parseMode(p.mode);
   const inputs = parseBatchInputs(p.batches);
+  const expect = parseExpect(p.expect);
   return serialize(async () => {
     const now = Date.now();
     await expirePending("timeout", now);
     for (const input of inputs) await validateTargets(input);
+    await checkExpect(expect, inputs);
     const captured: Item[][] = [];
     for (const input of inputs) captured.push(await captureItems(input));
 
@@ -515,7 +541,7 @@ async function wait(p: Params) {
 
 export async function openReview(): Promise<{ tabId: number }> {
   const url = chrome.runtime.getURL(REVIEW_PATH);
-  const existing = (await chrome.tabs.query({})).find((t) => (t.url ?? t.pendingUrl ?? "").split(/[?#]/)[0] === url);
+  const existing = await findReviewTab();
   if (existing?.id !== undefined) {
     await chrome.tabs.update(existing.id, { active: true });
     await chrome.windows.update(existing.windowId, { focused: true }).catch(() => undefined);

@@ -12,6 +12,7 @@ import {
   parseBatchInputs,
   parseResolution,
   resolveBatch,
+  retargetTabId,
   toWireBatch,
   undoOrder,
   withdrawBatch,
@@ -201,6 +202,20 @@ describe("undo rules", () => {
     const g = applied({ type: "update_group", groupId: 1, title: "x" });
     expect(hasUndoableEffect(g)).toBe(false);
     expect(hasUndoableEffect({ ...g, undo: { prevGroup: { title: "", color: "blue", collapsed: false, windowId: 1, index: 0 } } })).toBe(true);
+  });
+  test("retargetTabId rewrites pending and undoable batches only", () => {
+    const p = pending("b1");
+    const live = { ...applied({ type: "close" }), id: "b2", items: [item(2, { outcome: "done" })] };
+    const dead = { ...applied({ type: "move", index: 0 }), id: "b3", undoable: false, items: [item(2)] };
+    const rejected = { ...pending("b4"), status: "rejected" as const };
+    const res = retargetTabId([p, live, dead, rejected], 2, 20);
+    expect(res.changed).toBe(true);
+    expect(res.batches[0]!.items.map((i) => i.tabId)).toEqual([1, 20, 3]);
+    expect(res.batches[1]!.items[0]).toMatchObject({ tabId: 20, outcome: "done" });
+    expect(res.batches[2]).toBe(dead);
+    expect(res.batches[3]).toBe(rejected);
+    expect(p.items[1]!.tabId).toBe(2);
+    expect(retargetTabId([p], 99, 100).changed).toBe(false);
   });
   test("undoOrder is newest executed first", () => {
     const a = { ...applied({ type: "close" }), id: "b1", resolvedAt: 10 };

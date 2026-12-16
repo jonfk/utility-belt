@@ -12,6 +12,7 @@ mod install;
 mod model;
 mod paths;
 mod profile;
+mod snapshot_cache;
 
 use std::process::ExitCode;
 

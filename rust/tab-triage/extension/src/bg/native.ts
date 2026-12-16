@@ -2,7 +2,16 @@
 import { slugify } from "../lib/slug";
 import type { ConnectionState, ErrorCode } from "../lib/types";
 import { RpcError } from "../lib/types";
-import { getInstance, getReloadMarker, putConnection, putInstance, putReloadMarker, serialize } from "./store";
+import {
+  getInstance,
+  getReloadMarker,
+  markReopenReview,
+  putConnection,
+  putInstance,
+  putReloadMarker,
+  serialize,
+} from "./store";
+import { findReviewTab } from "./tabs";
 
 export const HOST_NAME = "ca.jonfk.tab_triage";
 const BACKOFF_MIN_MS = 1_000;
@@ -128,6 +137,8 @@ interface Welcome {
   browser?: string;
   profileName?: string | null;
   profileCandidates?: string[];
+  /** profileName's slug, made unique among connected instances by the host. */
+  suggestedName?: string | null;
   reload?: boolean;
   diskVersion?: string | null;
 }
@@ -143,8 +154,9 @@ async function onWelcome(w: Welcome): Promise<void> {
     inst.profileCandidates = Array.isArray(w.profileCandidates) ? w.profileCandidates.map(String) : [];
     inst.hostVersion = w.hostVersion ?? null;
     let renamed: string | null = null;
-    if (!inst.name && inst.profileName) {
-      const slug = slugify(inst.profileName);
+    if (!inst.name) {
+      const suggested = typeof w.suggestedName === "string" ? w.suggestedName : inst.profileName;
+      const slug = suggested ? slugify(suggested) : "";
       if (slug) {
         inst.name = slug;
         renamed = slug;
@@ -159,6 +171,10 @@ async function onWelcome(w: Welcome): Promise<void> {
     const marker = await getReloadMarker();
     if (!(marker.has && marker.value === diskVersion)) {
       await putReloadMarker(diskVersion);
+      // Reloading closes the review page; the next worker reopens it.
+      if (await findReviewTab().catch(() => null)) {
+        await markReopenReview().catch((e) => console.warn("could not remember the open review page", e));
+      }
       chrome.runtime.reload();
     }
   }

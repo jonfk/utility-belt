@@ -36,6 +36,7 @@ describe("assembleSnapshot", () => {
     ]);
     const snap = assembleSnapshot({
       now: 999,
+      browserRun: "run-1",
       windows: [{ id: 1, focused: true, state: "normal", type: "normal", incognito: false }, { id: 2, focused: false, incognito: false }],
       groups: [{ id: 12, windowId: 1, title: "G", color: "blue", collapsed: false }],
       tabs: [
@@ -48,6 +49,7 @@ describe("assembleSnapshot", () => {
       session: null,
     });
     expect(snap.capturedAt).toBe(999);
+    expect(snap.browserRun).toBe("run-1");
     expect(snap.tabs.map((t) => t.id)).toEqual([1, 2, 3]);
     expect(snap.windows.map((w) => w.tabCount)).toEqual([3, 0]);
     expect(snap.windows[1]!.state).toBeNull();
@@ -84,6 +86,7 @@ describe("assembleSnapshot", () => {
   test("pendingUrl is used when the url is not committed yet", () => {
     const snap = assembleSnapshot({
       now: 1,
+      browserRun: "run-1",
       windows: [],
       groups: [],
       tabs: [raw(1, "", { pendingUrl: "https://p.com/" })],

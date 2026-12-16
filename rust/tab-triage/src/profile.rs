@@ -10,6 +10,8 @@ use crate::paths::EXTENSION_ID;
 /// A Chromium browser we know how to find on disk.
 pub struct Browser {
     pub name: &'static str,
+    /// Short name appended to an instance name that is already taken.
+    pub slug: &'static str,
     /// User data dir relative to `~/Library/Application Support/` (macOS).
     pub macos_dir: &'static str,
     /// User data dir relative to `~` (Linux), if the browser is known there.
@@ -22,42 +24,49 @@ pub struct Browser {
 pub const BROWSERS: &[Browser] = &[
     Browser {
         name: "Google Chrome for Testing",
+        slug: "chrome-for-testing",
         macos_dir: "Google/Chrome for Testing",
         linux_dir: None,
         linux_exes: &[],
     },
     Browser {
         name: "Google Chrome",
+        slug: "chrome",
         macos_dir: "Google/Chrome",
         linux_dir: Some(".config/google-chrome"),
         linux_exes: &["chrome", "google-chrome", "google-chrome-stable"],
     },
     Browser {
         name: "Brave Browser",
+        slug: "brave",
         macos_dir: "BraveSoftware/Brave-Browser",
         linux_dir: Some(".config/BraveSoftware/Brave-Browser"),
         linux_exes: &["brave", "brave-browser"],
     },
     Browser {
         name: "Microsoft Edge",
+        slug: "edge",
         macos_dir: "Microsoft Edge",
         linux_dir: Some(".config/microsoft-edge"),
         linux_exes: &["msedge", "microsoft-edge"],
     },
     Browser {
         name: "Chromium",
+        slug: "chromium",
         macos_dir: "Chromium",
         linux_dir: Some(".config/chromium"),
         linux_exes: &["chromium", "chromium-browser"],
     },
     Browser {
         name: "Vivaldi",
+        slug: "vivaldi",
         macos_dir: "Vivaldi",
         linux_dir: None,
         linux_exes: &["vivaldi-bin", "vivaldi"],
     },
     Browser {
         name: "Arc",
+        slug: "arc",
         macos_dir: "Arc/User Data",
         linux_dir: None,
         linux_exes: &[],
@@ -76,6 +85,70 @@ impl Browser {
             self.linux_dir.map(|d| home.join(d))
         }
     }
+}
+
+/// Instance-name slug, as the extension makes it (`extension/src/lib/slug.ts`):
+/// lowercase, `[a-z0-9-]`, other runs become `-`, trimmed of `-`. Accented
+/// Latin-1 letters lose their accent, as the extension's NFKD step does.
+pub fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.to_lowercase().chars() {
+        let c = match c {
+            'à'..='å' => 'a',
+            'ç' => 'c',
+            'è'..='ë' => 'e',
+            'ì'..='ï' => 'i',
+            'ñ' => 'n',
+            'ò'..='ö' => 'o',
+            'ù'..='ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            c => c,
+        };
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// Short browser name for disambiguating instance names: `brave` for
+/// "Brave Browser", else the slug of the name.
+pub fn browser_slug(browser: &str) -> String {
+    BROWSERS
+        .iter()
+        .find(|b| b.name == browser)
+        .map(|b| b.slug.to_string())
+        .unwrap_or_else(|| slugify(browser))
+}
+
+/// The default name for an instance: the slug of its profile name, made
+/// unique among `taken` (names of the other connected instances) by appending
+/// the browser, then `-2`, `-3`, …. None without a usable profile name.
+pub fn suggest_name(
+    profile_name: Option<&str>,
+    browser: Option<&str>,
+    taken: &[String],
+) -> Option<String> {
+    let base = slugify(profile_name?);
+    if base.is_empty() {
+        return None;
+    }
+    let free = |n: &str| !taken.iter().any(|t| t == n);
+    if free(&base) {
+        return Some(base);
+    }
+    let with_browser = match browser.map(browser_slug).filter(|b| !b.is_empty()) {
+        Some(b) => format!("{base}-{b}"),
+        None => base,
+    };
+    if free(&with_browser) {
+        return Some(with_browser);
+    }
+    (2..)
+        .map(|n| format!("{with_browser}-{n}"))
+        .find(|n| free(n))
 }
 
 /// What the host could find out about its browser and profile.
@@ -374,6 +447,52 @@ mod tests {
             Some("personal")
         );
         assert_eq!(profiles(&t.0, None).0, None);
+    }
+
+    #[test]
+    fn slugs_match_the_extension() {
+        // Same cases as extension/test/slug.test.ts.
+        assert_eq!(slugify("Work"), "work");
+        assert_eq!(slugify("Person 1"), "person-1");
+        assert_eq!(slugify("  Work / Personal!! "), "work-personal");
+        assert_eq!(slugify("Café Été"), "cafe-ete");
+        assert_eq!(slugify("a--b"), "a-b");
+        assert_eq!(slugify("***"), "");
+        assert_eq!(browser_slug("Brave Browser"), "brave");
+        assert_eq!(
+            browser_slug("Google Chrome for Testing"),
+            "chrome-for-testing"
+        );
+        assert_eq!(browser_slug("Weird Browser"), "weird-browser");
+    }
+
+    #[test]
+    fn suggested_names_are_unique() {
+        let taken = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let brave = Some("Brave Browser");
+        assert_eq!(suggest_name(None, brave, &[]), None);
+        assert_eq!(suggest_name(Some("!!"), brave, &[]), None);
+        assert_eq!(
+            suggest_name(Some("Personal"), brave, &taken(&["work"])).as_deref(),
+            Some("personal")
+        );
+        assert_eq!(
+            suggest_name(Some("Personal"), brave, &taken(&["personal"])).as_deref(),
+            Some("personal-brave")
+        );
+        assert_eq!(
+            suggest_name(
+                Some("Personal"),
+                brave,
+                &taken(&["personal", "personal-brave", "personal-brave-2"])
+            )
+            .as_deref(),
+            Some("personal-brave-3")
+        );
+        assert_eq!(
+            suggest_name(Some("Personal"), None, &taken(&["personal"])).as_deref(),
+            Some("personal-2")
+        );
     }
 
     #[test]
