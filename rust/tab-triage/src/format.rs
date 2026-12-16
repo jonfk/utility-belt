@@ -235,8 +235,8 @@ pub fn batch_block(b: &Batch, with_outcomes: bool) -> String {
             action_summary(orig)
         );
     }
-    if let Some(n) = b.note.as_deref().filter(|n| !n.is_empty()) {
-        let _ = write!(out, "\n  note: \"{}\"", truncate(n, 300));
+    if let Some(n) = b.note.as_deref().filter(|n| !n.trim().is_empty()) {
+        let _ = write!(out, "\n  note: \"{}\"", note_text(n));
     }
     for i in &b.items {
         let _ = write!(
@@ -260,6 +260,28 @@ pub fn batch_block(b: &Batch, with_outcomes: bool) -> String {
         }
     }
     out
+}
+
+/// A user's note in full: notes are instructions, so nothing is cut. Lines
+/// after the first are indented to line up under the first (`  note: "`).
+fn note_text(note: &str) -> String {
+    const INDENT: &str = "         ";
+    note.trim()
+        .lines()
+        .map(|l| {
+            l.chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .enumerate()
+        .map(|(i, l)| match (i, l.is_empty()) {
+            (0, _) | (_, true) => l,
+            _ => format!("{INDENT}{l}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn session_block(s: &Session, now: f64) -> String {
@@ -681,6 +703,26 @@ mod tests {
         assert_eq!(
             batch_block(&b, false).lines().last().unwrap(),
             "  102 | B | https://b"
+        );
+    }
+
+    #[test]
+    fn notes_print_in_full() {
+        let long = "keep ".repeat(100);
+        let b: Batch = serde_json::from_value(serde_json::json!({
+            "id": "b2", "status": "rejected", "resolvedBy": "user", "rationale": "r",
+            "action": {"type": "close"},
+            "note": format!("Keep the design doc.\r\nClose the rest,\tbut not today.\n\n{long}\n"),
+            "items": []
+        }))
+        .unwrap();
+        let text = batch_block(&b, true);
+        assert_eq!(
+            text,
+            format!(
+                "b2 [rejected by user] close: \"r\"\n  note: \"Keep the design doc.\n         Close the rest, but not today.\n\n         {}\"",
+                long.trim_end()
+            )
         );
     }
 
