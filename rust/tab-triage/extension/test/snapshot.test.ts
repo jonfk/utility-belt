@@ -49,7 +49,8 @@ describe("assembleSnapshot", () => {
       ],
       groups: [{ id: 12, windowId: 1, title: "G", color: "blue", collapsed: false }],
       tabs: [
-        raw(3, "https://a.com/#x", { groupId: 12 }),
+        // Same page as tab 1 (a plain anchor) and the same title: a duplicate.
+        raw(3, "https://a.com/#x", { groupId: 12, title: "t1" }),
         raw(1, "https://a.com/", { groupId: 12, openerTabId: 77, mutedInfo: { muted: true }, lastAccessed: 42 }),
         raw(2, "https://b.com/", { discarded: true, status: "unloaded" }),
       ],
@@ -58,7 +59,7 @@ describe("assembleSnapshot", () => {
       bookmarks: new Map([["https://a.com/", ["Other bookmarks/Reference", "Bookmarks bar"]]]),
       session: null,
     });
-    // Both a.com tabs match (the fragment is ignored); b.com is not bookmarked.
+    // Both a.com tabs match (the plain anchor is ignored); b.com is not bookmarked.
     expect(snap.tabs.map((t) => [t.id, t.bookmarkedIn])).toEqual([
       [1, ["Other bookmarks/Reference", "Bookmarks bar"]],
       [2, []],

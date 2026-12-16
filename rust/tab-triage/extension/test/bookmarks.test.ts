@@ -154,4 +154,20 @@ describe("bookmarkFolderIndex", () => {
     expect(index.get("https://x.example/page")).toEqual(["Bar", "Bar/Sub"]);
     expect(index.size).toBe(1);
   });
+  test("keeps a fragment that is a route, so one hash route does not mark another", () => {
+    const index = bookmarkFolderIndex([
+      {
+        id: "1",
+        title: "Bar",
+        children: [
+          { id: "2", title: "Alpha", url: "https://deploy.example.com/#/applications/alpha" },
+          { id: "3", title: "Logs", url: "https://search.example.com/#q=logs&t=All" },
+        ],
+      },
+    ]);
+    expect(index.get("https://deploy.example.com/#/applications/alpha")).toEqual(["Bar"]);
+    expect(index.get("https://deploy.example.com/#/applications/beta")).toBeUndefined();
+    expect(index.get("https://deploy.example.com/")).toBeUndefined();
+    expect(index.get("https://search.example.com/#q=billing&t=All")).toBeUndefined();
+  });
 });

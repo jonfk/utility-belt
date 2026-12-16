@@ -59,6 +59,25 @@ describe("staleMessage", () => {
     );
     expect(msg).toBe("1 tab changed since the snapshot:\n  tab 102: expected https://c.com/, now https://b.com/");
   });
+  test("a hash-route navigation is stale; a plain anchor change is not", () => {
+    const current = new Map([
+      [1, "https://deploy.example.com/#/applications/beta"],
+      [2, "https://docs.example.com/cli#install"],
+    ]);
+    const msg = staleMessage(
+      {
+        urls: {
+          "1": "https://deploy.example.com/#/applications/alpha",
+          "2": "https://docs.example.com/cli#usage",
+        },
+      },
+      "r1",
+      current,
+    );
+    expect(msg).toBe(
+      "1 tab changed since the snapshot:\n  tab 1: expected https://deploy.example.com/#/applications/alpha, now https://deploy.example.com/#/applications/beta",
+    );
+  });
   test("the list is capped", () => {
     const n = STALE_LIST_MAX + 3;
     const current = new Map<number, string>();
