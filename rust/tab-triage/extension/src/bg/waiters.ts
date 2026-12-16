@@ -15,6 +15,9 @@ interface Waiter {
 
 const waiters = new Set<Waiter>();
 
+/** setTimeout fires at once for a delay above this (2^31 - 1 ms, about 24.8 days). */
+const MAX_TIMER_MS = 2_147_483_647;
+
 export function readyReason(session: Session): WaitReason | null {
   if (session.done) return "done";
   if (session.counts.pending === 0) return "all_resolved";
@@ -31,10 +34,13 @@ export function addWaiter(timeoutMs: number): Promise<WaitResult | null> {
   return new Promise((resolve) => {
     const waiter: Waiter = {
       resolve,
-      timer: setTimeout(() => {
-        waiters.delete(waiter);
-        void serialize(currentSession).then((s) => resolve(s ? { reason: "timeout", session: s } : null));
-      }, timeoutMs),
+      timer: setTimeout(
+        () => {
+          waiters.delete(waiter);
+          void serialize(currentSession).then((s) => resolve(s ? { reason: "timeout", session: s } : null));
+        },
+        Math.min(timeoutMs, MAX_TIMER_MS),
+      ),
     };
     waiters.add(waiter);
   });

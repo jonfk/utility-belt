@@ -482,7 +482,9 @@ Methods:
 Resolves when the user presses Done on the review page, when no batch of the
 current session is `pending` any more, or at the timeout. If nothing is pending
 when called, resolves at once with `all_resolved` (or `done` if the user had
-already pressed Done). `not_found` when there is no session.
+already pressed Done). `not_found` when there is no session. A `timeoutMs`
+above 2147483647 (about 24.8 days, the longest timer the browser keeps) is
+treated as that.
 
 ### `review.open` `{}` → `{"tabId": number}`
 
