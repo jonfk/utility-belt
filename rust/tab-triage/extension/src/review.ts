@@ -1,0 +1,1210 @@
+// Review page: the person's view of sessions, proposals and what the agent did.
+import { isGroupLevel, jsonEqual } from "./lib/batches";
+import { folderPaths } from "./lib/bookmarks";
+import { acceptLabel, byWho, describeAction, outcomeLabel, plural, shortAge, statusLabel } from "./lib/format";
+import { slugify } from "./lib/slug";
+import {
+  COLORS,
+  type Action,
+  type Batch,
+  type BookmarkNode,
+  type Color,
+  type ConnectionRecord,
+  type GroupInfo,
+  type InstanceRecord,
+  type Item,
+  type RpcResponseMessage,
+  type Session,
+  type SessionSummary,
+  type Snapshot,
+  type Tab,
+} from "./lib/types";
+import { displayUrl } from "./lib/url";
+
+// ------------------------------------------------------------------- rpc
+
+class RpcFailure extends Error {
+  constructor(
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  const res = (await chrome.runtime.sendMessage({ type: "tab-triage-rpc", method, params })) as RpcResponseMessage | undefined;
+  if (!res) throw new RpcFailure("internal", "no response from the extension service worker");
+  if (!res.ok) throw new RpcFailure(res.error.code, res.error.message);
+  return res.result as T;
+}
+
+// ----------------------------------------------------------------- state
+
+interface Draft {
+  excluded: Set<number>;
+  note: string;
+  action: Action;
+  /** Remembered folder for close batches toggled to "bookmark and close". */
+  folder: string;
+}
+
+const state = {
+  instance: null as InstanceRecord | null,
+  connection: null as ConnectionRecord | null,
+  sessions: [] as SessionSummary[],
+  /** null follows the current session. */
+  pickedSessionId: null as string | null,
+  session: null as Session | null,
+  loaded: false,
+  tabs: new Map<number, Tab>(),
+  groups: new Map<number, GroupInfo>(),
+  folders: [] as string[],
+  drafts: new Map<string, Draft>(),
+  expanded: new Set<string>(),
+  collapsedPending: new Set<string>(),
+  busy: new Set<string>(),
+  focusedCard: null as string | null,
+  focusedRow: new Map<string, number>(),
+  renaming: false,
+};
+
+function draftFor(b: Batch): Draft {
+  let d = state.drafts.get(b.id);
+  if (!d) {
+    d = {
+      excluded: new Set(b.items.filter((i) => !i.selected).map((i) => i.tabId)),
+      note: "",
+      action: structuredClone(b.action),
+      folder: b.action.type === "bookmark" ? b.action.folder : "",
+    };
+    state.drafts.set(b.id, d);
+  }
+  return d;
+}
+
+const groupName = (id: number): string | null => {
+  const g = state.groups.get(id);
+  return g ? g.title : null;
+};
+
+// ------------------------------------------------------------------- dom
+
+type Child = Node | string | null | undefined | false;
+function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attrs: Record<string, string | number | boolean | undefined | null> = {},
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = String(v);
+    else if (v === true) el.setAttribute(k, "");
+    else el.setAttribute(k, String(v));
+  }
+  for (const c of children) if (c !== null && c !== undefined && c !== false) el.append(c);
+  return el;
+}
+
+const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel) as T;
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+function toast(message: string, kind: "error" | "info" = "error"): void {
+  const el = $("#toast");
+  el.textContent = message;
+  el.className = `toast ${kind} visible`;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.className = "toast"), kind === "error" ? 6000 : 2500);
+}
+
+function favicon(url: string): HTMLImageElement {
+  const src = new URL(chrome.runtime.getURL("/_favicon/"));
+  src.searchParams.set("pageUrl", url);
+  src.searchParams.set("size", "16");
+  return h("img", { class: "favicon", src: src.toString(), alt: "", width: 16, height: 16, loading: "lazy" });
+}
+
+function swatch(color: Color, extra = ""): HTMLSpanElement {
+  return h("span", { class: `swatch g-${color} ${extra}`.trim(), "aria-hidden": "true" });
+}
+
+// --------------------------------------------------------------- loading
+
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleRefresh(delay = 60): void {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => void refresh(), delay);
+}
+
+async function loadHeaderState(): Promise<void> {
+  const got = await chrome.storage.local.get(["instance", "connection"]);
+  state.instance = (got.instance as InstanceRecord | undefined) ?? null;
+  state.connection = (got.connection as ConnectionRecord | undefined) ?? null;
+}
+
+async function refresh(): Promise<void> {
+  try {
+    await loadHeaderState();
+    state.sessions = await rpc<SessionSummary[]>("session.list");
+    const current = state.sessions.find((s) => s.current) ?? null;
+    let id = state.pickedSessionId;
+    if (id && !state.sessions.some((s) => s.id === id)) id = state.pickedSessionId = null;
+    id ??= current?.id ?? state.sessions[0]?.id ?? null;
+    state.session = id ? await rpc<Session>("session.show", { sessionId: id }) : null;
+  } catch (e) {
+    toast(`Could not load: ${(e as Error).message}`);
+  }
+  state.loaded = true;
+  render();
+}
+
+let tabsTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleTabs(delay = 300): void {
+  if (tabsTimer) clearTimeout(tabsTimer);
+  tabsTimer = setTimeout(() => void refreshTabs(), delay);
+}
+
+async function refreshTabs(): Promise<void> {
+  try {
+    const snap = await rpc<Snapshot>("snapshot");
+    state.tabs = new Map(snap.tabs.map((t) => [t.id, t]));
+    state.groups = new Map(snap.groups.map((g) => [g.id, g]));
+    render();
+  } catch (e) {
+    console.warn("snapshot failed", e);
+  }
+}
+
+let foldersTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleFolders(): void {
+  if (foldersTimer) clearTimeout(foldersTimer);
+  foldersTimer = setTimeout(() => void refreshFolders(), 300);
+}
+async function refreshFolders(): Promise<void> {
+  try {
+    const tree = await rpc<BookmarkNode[]>("bookmarks", { foldersOnly: true });
+    state.folders = folderPaths(tree);
+    const list = $("#folder-paths");
+    list.replaceChildren(...state.folders.map((p) => h("option", { value: p })));
+  } catch (e) {
+    console.warn("bookmarks failed", e);
+  }
+}
+
+// ---------------------------------------------------------------- header
+
+function renderHeader(): void {
+  const inst = state.instance;
+  const nameEl = $("#instance-name");
+  if (!state.renaming) {
+    nameEl.replaceChildren(
+      h(
+        "button",
+        { class: "instance-name", type: "button", title: "Rename this browser profile's instance" },
+        inst?.name ?? "unnamed",
+      ),
+    );
+  }
+  const bits: string[] = [];
+  if (inst?.browser) bits.push(inst.browser);
+  if (inst?.profileName) bits.push(`profile ${inst.profileName}`);
+  $("#browser-info").textContent = bits.join(" · ");
+
+  const conn = state.connection?.state ?? "connecting";
+  const label =
+    conn === "connected"
+      ? "connected to host"
+      : conn === "host_not_installed"
+        ? "host not installed"
+        : conn === "reconnecting"
+          ? "reconnecting"
+          : "connecting";
+  const connEl = $("#connection");
+  connEl.className = `conn conn-${conn}`;
+  connEl.textContent = label;
+  connEl.title = state.connection?.lastError ?? "";
+
+  const picker = $<HTMLSelectElement>("#session-picker");
+  const viewing = state.session?.id ?? "";
+  picker.replaceChildren(
+    ...(state.sessions.length === 0
+      ? [h("option", { value: "" }, "no sessions")]
+      : state.sessions.map((s) =>
+          h(
+            "option",
+            { value: s.id, selected: s.id === viewing },
+            `${s.title || "Untitled session"} · ${s.id}${s.current ? " (current)" : ` · ${shortAge(s.createdAt, Date.now())}`}`,
+          ),
+        )),
+  );
+  picker.disabled = state.sessions.length === 0;
+
+  const s = state.session;
+  const isCurrent = !!s?.current;
+  const done = $<HTMLButtonElement>("#done");
+  done.disabled = !s || !isCurrent || s.done;
+  done.textContent = s?.done ? "Marked done" : "Done";
+  done.title = isCurrent ? "Tell the agent you have finished reviewing (D)" : "Only the current session can be marked done";
+  const undoAll = $<HTMLButtonElement>("#undo-session");
+  undoAll.disabled = !s || !s.batches.some((b) => (b.status === "applied" || b.status === "accepted") && b.undoable);
+  $("#readonly-note").hidden = !s || isCurrent;
+
+  const banner = $("#host-banner");
+  banner.hidden = conn !== "host_not_installed";
+}
+
+function startRename(): void {
+  state.renaming = true;
+  const input = h("input", {
+    class: "rename-input",
+    type: "text",
+    value: state.instance?.name ?? "",
+    "aria-label": "Instance name",
+    spellcheck: "false",
+  });
+  const finish = async (save: boolean) => {
+    if (!state.renaming) return;
+    state.renaming = false;
+    const value = input.value.trim();
+    if (save && value && value !== state.instance?.name) await rename(value);
+    renderHeader();
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void finish(true);
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      void finish(false);
+    }
+  });
+  input.addEventListener("blur", () => void finish(true));
+  $("#instance-name").replaceChildren(input);
+  input.focus();
+  input.select();
+}
+
+async function rename(name: string): Promise<void> {
+  try {
+    const res = await rpc<{ name: string }>("instance.rename", { name });
+    toast(`Renamed to ${res.name}`, "info");
+  } catch (e) {
+    toast((e as Error).message);
+  }
+}
+
+function renderNaming(): void {
+  const el = $("#naming");
+  const inst = state.instance;
+  if (!inst || inst.name) {
+    el.hidden = true;
+    el.replaceChildren();
+    return;
+  }
+  if (!el.hidden && el.childElementCount > 0) return; // keep the form the person may be typing in
+  el.hidden = false;
+  const suggested = inst.profileName ? slugify(inst.profileName) : "";
+  const input = h("input", {
+    type: "text",
+    name: "name",
+    value: suggested,
+    placeholder: "e.g. work or personal",
+    "aria-label": "Instance name",
+    spellcheck: "false",
+  });
+  const form = h(
+    "form",
+    { class: "naming-form" },
+    h("label", {}, "Name this browser profile so your agent can tell it apart: "),
+    input,
+    h("button", { type: "submit", class: "primary" }, "Save name"),
+  );
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (input.value.trim()) void rename(input.value.trim());
+  });
+  const candidates = inst.profileName ? [] : inst.profileCandidates;
+  const choices =
+    candidates.length > 0
+      ? h(
+          "div",
+          { class: "choices" },
+          h("span", { class: "muted" }, "Profiles in this browser: "),
+          ...candidates.map((c) => {
+            const b = h("button", { type: "button", class: "chip" }, c);
+            b.addEventListener("click", () => void rename(c));
+            return b;
+          }),
+        )
+      : null;
+  el.replaceChildren(form, choices ?? "");
+}
+
+// ----------------------------------------------------------------- cards
+
+function liveTab(item: Item): Tab | undefined {
+  return state.tabs.get(item.tabId);
+}
+
+function renderRow(b: Batch, item: Item, idx: number, editable: boolean): HTMLLIElement {
+  const tab = liveTab(item);
+  const draft = editable ? draftFor(b) : null;
+  const selected = draft ? !draft.excluded.has(item.tabId) : item.selected;
+  const { host, path } = displayUrl(item.url);
+  const outcome = editable ? null : outcomeLabel(item.outcome, item.error);
+  const exists = !!tab;
+
+  const title = exists
+    ? h("a", { class: "title", href: "#", title: item.url, "data-action": "switch" }, item.title || item.url)
+    : h("span", { class: "title gone", title: item.url }, item.title || item.url);
+
+  const badges = h("span", { class: "badges" });
+  if (tab?.pinned) badges.append(h("span", { class: "badge" }, "pinned"));
+  if (tab?.audible) badges.append(h("span", { class: "badge" }, "audible"));
+  if (tab?.discarded) badges.append(h("span", { class: "badge" }, "discarded"));
+  if (tab && tab.groupId !== -1 && state.groups.has(tab.groupId)) {
+    const g = state.groups.get(tab.groupId)!;
+    badges.append(h("span", { class: "badge group-badge", title: `In group ${g.title || "untitled"}` }, swatch(g.color), g.title || "group"));
+  }
+  if (outcome) {
+    badges.append(
+      h("span", { class: `badge outcome outcome-${item.outcome}`, title: item.error ?? "" }, outcome),
+    );
+  }
+
+  const age = tab?.createdAt != null ? `opened ${shortAge(tab.createdAt, Date.now())}` : "";
+  const ageTitle =
+    tab?.createdAt != null
+      ? `${new Date(tab.createdAt).toLocaleString()}${tab.createdAtSource === "history" ? " (from history: first visit)" : ""}`
+      : "";
+  const last = tab?.lastAccessed != null ? `active ${shortAge(tab.lastAccessed, Date.now())}` : "";
+
+  const li = h(
+    "li",
+    {
+      class: `row${selected ? "" : " unselected"}${state.focusedRow.get(b.id) === idx ? " row-focused" : ""}`,
+      "data-tab": item.tabId,
+      "data-idx": idx,
+    },
+    editable
+      ? h("input", {
+          type: "checkbox",
+          checked: selected,
+          "aria-label": `Include ${item.title || item.url}`,
+          "data-action": "toggle",
+          tabindex: -1,
+        })
+      : h("span", { class: "check-spacer" }),
+    favicon(item.url),
+    h("span", { class: "titlecell" }, title, h("span", { class: "url", title: item.url }, h("span", { class: "host" }, host), h("span", { class: "path" }, path))),
+    h("span", { class: "age", title: ageTitle }, age),
+    h("span", { class: "last", title: tab?.lastAccessed != null ? new Date(tab.lastAccessed).toLocaleString() : "" }, last),
+    badges,
+  );
+  return li;
+}
+
+function renderActionEditor(b: Batch): HTMLElement {
+  const d = draftFor(b);
+  const a = d.action;
+  const wrap = h("div", { class: "action-editor" });
+  const kind = b.action.type;
+
+  if (kind === "close") {
+    const isBookmark = a.type === "bookmark";
+    const seg = h(
+      "div",
+      { class: "segmented", role: "radiogroup", "aria-label": "Action" },
+      h("button", { type: "button", role: "radio", "aria-checked": String(!isBookmark), "data-action": "mode-close" }, "Close"),
+      h("button", { type: "button", role: "radio", "aria-checked": String(isBookmark), "data-action": "mode-bookmark" }, "Bookmark and close"),
+    );
+    wrap.append(seg);
+    if (isBookmark) wrap.append(folderField(d.folder));
+    return wrap;
+  }
+  if (kind === "bookmark" && a.type === "bookmark") {
+    wrap.append(
+      h("span", { class: "verb" }, "Bookmark into"),
+      folderField(a.folder),
+      h(
+        "label",
+        { class: "toggle" },
+        h("input", { type: "checkbox", checked: !!a.close, "data-action": "bookmark-close" }),
+        " close after bookmarking",
+      ),
+    );
+    return wrap;
+  }
+  if (kind === "group" && a.type === "group") {
+    if ("groupId" in a) {
+      const g = state.groups.get(a.groupId);
+      wrap.append(
+        h("span", { class: "verb" }, "Add to group"),
+        g ? swatch(g.color) : "",
+        h("strong", {}, g ? g.title || "untitled group" : `group ${a.groupId}`),
+      );
+      return wrap;
+    }
+    const swatches = h(
+      "div",
+      { class: "swatches", role: "radiogroup", "aria-label": "Group colour" },
+      ...COLORS.map((c) =>
+        h(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            class: `swatch-btn g-${c}`,
+            "aria-checked": String((a.color ?? "grey") === c),
+            "aria-label": c,
+            title: c,
+            "data-action": "color",
+            "data-color": c,
+          },
+        ),
+      ),
+    );
+    wrap.append(
+      h("span", { class: "verb" }, "Group as"),
+      h("input", {
+        type: "text",
+        class: "group-title",
+        value: a.title,
+        placeholder: "Group name",
+        "aria-label": "Group name",
+        "data-action": "group-title",
+      }),
+      swatches,
+    );
+    return wrap;
+  }
+  wrap.append(h("span", { class: "sentence" }, describeAction(a, groupName)));
+  return wrap;
+}
+
+function folderField(value: string): HTMLInputElement {
+  return h("input", {
+    type: "text",
+    class: "folder",
+    list: "folder-paths",
+    value,
+    placeholder: "Other Bookmarks/Folder",
+    "aria-label": "Bookmark folder",
+    "data-action": "folder",
+    spellcheck: "false",
+  });
+}
+
+function selectedCount(b: Batch): number {
+  const d = draftFor(b);
+  return b.items.filter((i) => !d.excluded.has(i.tabId)).length;
+}
+
+function renderPendingCard(b: Batch): HTMLElement {
+  const d = draftFor(b);
+  const groupLevel = isGroupLevel(b.action);
+  const total = b.items.length;
+  const sel = selectedCount(b);
+  const busy = state.busy.has(b.id);
+  const collapsed = state.collapsedPending.has(b.id);
+  const rows = h("ol", { class: "rows", hidden: collapsed });
+  b.items.forEach((item, i) => rows.append(renderRow(b, item, i, !groupLevel)));
+  const note = h("input", {
+    type: "text",
+    class: "note",
+    value: d.note,
+    placeholder: "Note for the agent (optional)",
+    "aria-label": "Note for the agent",
+    "data-action": "note",
+  });
+  const card = h(
+    "article",
+    { class: `card pending${busy ? " busy" : ""}`, "data-batch": b.id, tabindex: -1 },
+    h(
+      "header",
+      { class: "card-head" },
+      h("p", { class: "rationale" }, b.rationale),
+      h(
+        "span",
+        { class: "meta" },
+        h("span", { class: "mono" }, b.id),
+        ` · ${plural(total, "tab")} · proposed ${shortAge(b.createdAt, Date.now())}`,
+        collapsed ? " · rows hidden (e)" : "",
+      ),
+    ),
+    renderActionEditor(b),
+    total > 0 ? rows : h("p", { class: "muted empty-rows" }, "No tabs in this group."),
+    h(
+      "footer",
+      { class: "card-foot" },
+      note,
+      h("button", { type: "button", class: "reject", "data-action": "reject", disabled: busy }, "Reject"),
+      h(
+        "button",
+        { type: "button", class: "accept primary", "data-action": "accept", disabled: busy || (!groupLevel && sel === 0) },
+        groupLevel ? "Accept" : acceptLabel(sel, total),
+      ),
+    ),
+  );
+  return card;
+}
+
+function renderCompactCard(b: Batch, section: "applied" | "resolved"): HTMLElement {
+  const expanded = state.expanded.has(b.id);
+  const done = b.items.filter((i) => i.outcome === "done").length;
+  const changed = b.items.filter((i) => i.outcome === "skipped_changed").length;
+  const canUndo = (b.status === "applied" || b.status === "accepted") && b.undoable;
+  const who = byWho(b);
+  const when = b.undoneAt ?? b.resolvedAt ?? b.createdAt;
+  const countText =
+    b.status === "applied" || b.status === "accepted" || b.status === "undone"
+      ? done === b.items.length
+        ? plural(b.items.length, "tab")
+        : `${done} of ${plural(b.items.length, "tab")}`
+      : plural(b.items.length, "tab");
+  const line = h(
+    "div",
+    { class: "line" },
+    h("button", {
+      type: "button",
+      class: `disclosure${expanded ? " open" : ""}`,
+      "aria-expanded": String(expanded),
+      "aria-label": expanded ? "Collapse" : "Expand",
+      "data-action": "expand",
+    }),
+    h("span", { class: `status status-${b.status}` }, statusLabel(b)),
+    h("span", { class: "rationale", title: b.rationale }, b.rationale),
+    h("span", { class: "sentence" }, describeAction(b.action, groupName)),
+    h("span", { class: "count" }, countText),
+    changed > 0 ? h("span", { class: "badge outcome outcome-skipped_changed" }, `${changed} changed since proposed`) : "",
+    h("span", { class: "who" }, [who, shortAge(when, Date.now())].filter(Boolean).join(" · ")),
+    canUndo ? h("button", { type: "button", class: "undo", "data-action": "undo", disabled: state.busy.has(b.id) }, "Undo") : "",
+  );
+  const card = h(
+    "article",
+    { class: `card compact ${section}${expanded ? " expanded" : ""}`, "data-batch": b.id, tabindex: -1 },
+    line,
+  );
+  if (expanded) {
+    const details = h("div", { class: "details" });
+    if (b.originalAction) {
+      details.append(h("p", { class: "muted small" }, `Edited before accepting; originally: ${describeAction(b.originalAction, groupName)}`));
+    }
+    if (b.note) details.append(h("p", { class: "note-text" }, h("span", { class: "muted" }, "Note: "), b.note));
+    const rows = h("ol", { class: "rows" });
+    b.items.forEach((item, i) => rows.append(renderRow(b, item, i, false)));
+    details.append(rows);
+    card.append(details);
+  }
+  return card;
+}
+
+// ------------------------------------------------------------- rendering
+
+const cardCache = new Map<string, { key: string; el: HTMLElement }>();
+
+function cardKey(b: Batch, kind: string): string {
+  const live = b.items.map((i) => {
+    const t = state.tabs.get(i.tabId);
+    return t ? [t.url, t.title, t.pinned, t.audible, t.discarded, t.groupId, t.lastAccessed, t.createdAt] : null;
+  });
+  const groups = [...state.groups.values()].map((g) => [g.id, g.title, g.color]);
+  return JSON.stringify([
+    kind,
+    b,
+    live,
+    groups,
+    state.expanded.has(b.id),
+    state.collapsedPending.has(b.id),
+    state.busy.has(b.id),
+    Math.floor(Date.now() / 60_000),
+  ]);
+}
+
+function cardFor(b: Batch, kind: "pending" | "applied" | "resolved"): HTMLElement {
+  const key = cardKey(b, kind);
+  const cached = cardCache.get(b.id);
+  if (cached && cached.key === key) return cached.el;
+  // Don't rebuild under someone typing unless the batch itself changed.
+  if (cached && cached.el.contains(document.activeElement) && document.activeElement !== cached.el) {
+    const prevBatch = JSON.parse(cached.key)[1];
+    if (jsonEqual(prevBatch, b)) return cached.el;
+  }
+  const el = kind === "pending" ? renderPendingCard(b) : renderCompactCard(b, kind);
+  cardCache.set(b.id, { key, el });
+  return el;
+}
+
+function sectionHeading(text: string, count: number | null): HTMLElement {
+  return h("h2", {}, text, count !== null ? h("span", { class: "count-pill" }, String(count)) : "");
+}
+
+function renderSections(): void {
+  const s = state.session;
+  const pendingEl = $("#pending");
+  const appliedEl = $("#applied");
+  const resolvedEl = $("#resolved");
+
+  if (!state.loaded) return;
+  if (!s) {
+    pendingEl.replaceChildren(
+      h(
+        "div",
+        { class: "empty" },
+        h("p", {}, "No session yet. Ask your agent to run tab-triage, or wait for proposals to appear here."),
+      ),
+    );
+    appliedEl.replaceChildren();
+    resolvedEl.replaceChildren();
+    return;
+  }
+
+  const pending = s.batches.filter((b) => b.status === "pending").sort((a, b) => a.createdAt - b.createdAt);
+  const applied = s.batches
+    .filter((b) => b.mode === "apply")
+    .sort((a, b) => b.createdAt - a.createdAt || idNum(b.id) - idNum(a.id));
+  const resolved = s.batches
+    .filter((b) => b.mode === "propose" && b.status !== "pending")
+    .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt) || idNum(b.id) - idNum(a.id));
+
+  const seen = new Set<string>();
+  const mark = (b: Batch) => seen.add(b.id);
+
+  if (s.current) {
+    const list = h("div", { class: "list" });
+    for (const b of pending) {
+      mark(b);
+      list.append(cardFor(b, "pending"));
+    }
+    const children: Node[] = [sectionHeading("Pending proposals", pending.length)];
+    if (pending.length === 0) {
+      children.push(
+        h(
+          "div",
+          { class: "empty" },
+          h("p", {}, "Nothing waiting for review. New proposals from your agent appear here as they arrive."),
+          !s.done ? h("p", { class: "muted" }, "When you have finished, press Done (D) so a waiting agent can carry on.") : "",
+        ),
+      );
+    }
+    children.push(list);
+    pendingEl.replaceChildren(...children);
+  } else {
+    pendingEl.replaceChildren(
+      h(
+        "div",
+        { class: "empty" },
+        h("p", {}, `Viewing a past session (${s.title || "Untitled session"}, ${s.id}). It is read-only apart from undo.`),
+      ),
+    );
+  }
+
+  const appliedList = h("div", { class: "list compact-list" });
+  for (const b of applied) {
+    mark(b);
+    appliedList.append(cardFor(b, "applied"));
+  }
+  appliedEl.replaceChildren(
+    sectionHeading("Done automatically", applied.length),
+    applied.length ? appliedList : h("p", { class: "empty muted" }, "Nothing was done automatically in this session."),
+  );
+
+  const resolvedList = h("div", { class: "list compact-list" });
+  for (const b of resolved) {
+    mark(b);
+    resolvedList.append(cardFor(b, "resolved"));
+  }
+  resolvedEl.replaceChildren(
+    sectionHeading("Resolved", resolved.length),
+    resolved.length ? resolvedList : h("p", { class: "empty muted" }, "No proposals resolved yet."),
+  );
+
+  for (const c of cards()) c.classList.toggle("focused", c.dataset.batch === state.focusedCard);
+  for (const id of [...cardCache.keys()]) if (!seen.has(id)) cardCache.delete(id);
+  for (const id of [...state.drafts.keys()]) {
+    const b = s.batches.find((x) => x.id === id);
+    if (b && b.status !== "pending") state.drafts.delete(id);
+  }
+}
+
+function idNum(id: string): number {
+  return Number.parseInt(id.slice(1), 10) || 0;
+}
+
+function render(): void {
+  renderHeader();
+  renderNaming();
+  const active = document.activeElement;
+  renderSections();
+  applyFocus(active);
+}
+
+// ----------------------------------------------------------------- focus
+
+function cards(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>("main .card")];
+}
+function cardById(id: string | null): HTMLElement | null {
+  return id ? document.querySelector<HTMLElement>(`main .card[data-batch="${CSS.escape(id)}"]`) : null;
+}
+function batchById(id: string | null): Batch | undefined {
+  return id ? state.session?.batches.find((b) => b.id === id) : undefined;
+}
+
+function applyFocus(previouslyActive: Element | null = null): void {
+  const all = cards();
+  if (state.focusedCard && !cardById(state.focusedCard)) state.focusedCard = null;
+  if (!state.focusedCard && all.length > 0) state.focusedCard = all[0]!.dataset.batch ?? null;
+  for (const c of all) c.classList.toggle("focused", c.dataset.batch === state.focusedCard);
+  const el = cardById(state.focusedCard);
+  const active = document.activeElement;
+  const typing = active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement;
+  if (el && !typing && (active === document.body || active === null || active?.classList.contains("card") || previouslyActive?.classList.contains("card"))) {
+    el.focus({ preventScroll: true });
+  }
+  updateRowFocus();
+}
+
+function focusCard(id: string | null, scroll = true): void {
+  state.focusedCard = id;
+  for (const c of cards()) c.classList.toggle("focused", c.dataset.batch === id);
+  const el = cardById(id);
+  if (el) {
+    el.focus({ preventScroll: true });
+    if (scroll) el.scrollIntoView({ block: "nearest" });
+  }
+  updateRowFocus();
+}
+
+function moveCard(delta: number): void {
+  const all = cards();
+  if (all.length === 0) return;
+  const i = all.findIndex((c) => c.dataset.batch === state.focusedCard);
+  const next = all[Math.max(0, Math.min(all.length - 1, i === -1 ? 0 : i + delta))]!;
+  focusCard(next.dataset.batch ?? null);
+}
+
+function updateRowFocus(): void {
+  for (const r of document.querySelectorAll(".row-focused")) r.classList.remove("row-focused");
+  const el = cardById(state.focusedCard);
+  if (!el || !state.focusedCard) return;
+  const idx = state.focusedRow.get(state.focusedCard);
+  if (idx === undefined) return;
+  const row = el.querySelector<HTMLElement>(`.row[data-idx="${idx}"]`);
+  if (row) {
+    row.classList.add("row-focused");
+    row.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function moveRow(delta: number): void {
+  const id = state.focusedCard;
+  const b = batchById(id);
+  const el = cardById(id);
+  if (!b || !el || !id) return;
+  if (el.classList.contains("compact") && !state.expanded.has(id)) {
+    toggleExpand(id);
+  }
+  const n = b.items.length;
+  if (n === 0) return;
+  const cur = state.focusedRow.get(id);
+  const next = cur === undefined ? (delta > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, cur + delta));
+  state.focusedRow.set(id, next);
+  updateRowFocus();
+}
+
+// --------------------------------------------------------------- actions
+
+function updatePendingFooter(b: Batch): void {
+  const el = cardById(b.id);
+  if (!el) return;
+  const btn = el.querySelector<HTMLButtonElement>("button.accept");
+  if (btn && !isGroupLevel(b.action)) {
+    const sel = selectedCount(b);
+    btn.textContent = acceptLabel(sel, b.items.length);
+    btn.disabled = state.busy.has(b.id) || sel === 0;
+  }
+}
+
+function toggleRow(b: Batch, idx: number): void {
+  if (b.status !== "pending" || isGroupLevel(b.action)) return;
+  const item = b.items[idx];
+  if (!item) return;
+  const d = draftFor(b);
+  if (d.excluded.has(item.tabId)) d.excluded.delete(item.tabId);
+  else d.excluded.add(item.tabId);
+  const row = cardById(b.id)?.querySelector<HTMLElement>(`.row[data-idx="${idx}"]`);
+  if (row) {
+    const on = !d.excluded.has(item.tabId);
+    row.classList.toggle("unselected", !on);
+    const cb = row.querySelector<HTMLInputElement>("input[type=checkbox]");
+    if (cb) cb.checked = on;
+  }
+  updatePendingFooter(b);
+}
+
+function toggleExpand(id: string): void {
+  const b = batchById(id);
+  if (!b) return;
+  if (b.status === "pending") {
+    if (state.collapsedPending.has(id)) state.collapsedPending.delete(id);
+    else state.collapsedPending.add(id);
+  } else if (state.expanded.has(id)) state.expanded.delete(id);
+  else state.expanded.add(id);
+  renderSections();
+  focusCard(id, false);
+}
+
+function nextPendingAfter(id: string): string | null {
+  const ids = [...document.querySelectorAll<HTMLElement>("#pending .card")].map((c) => c.dataset.batch!);
+  const i = ids.indexOf(id);
+  if (i === -1) return null;
+  return ids[i + 1] ?? ids[i - 1] ?? null;
+}
+
+async function resolve(b: Batch, decision: "accept" | "reject"): Promise<void> {
+  if (b.status !== "pending" || state.busy.has(b.id)) return;
+  const d = draftFor(b);
+  const params: Record<string, unknown> = { batchId: b.id, decision };
+  if (d.excluded.size > 0) params.excludeTabIds = [...d.excluded];
+  if (d.note.trim()) params.note = d.note.trim();
+  if (decision === "accept") {
+    const a = d.action;
+    if (a.type === "bookmark" && !a.folder.trim()) {
+      toast("Choose a bookmark folder first.");
+      cardById(b.id)?.querySelector<HTMLInputElement>("input.folder")?.focus();
+      return;
+    }
+    if (a.type === "group" && "title" in a && !("groupId" in a) && a.title === undefined) return;
+    if (!jsonEqual(a, b.action)) params.action = a;
+    if (!isGroupLevel(b.action) && selectedCount(b) === 0) {
+      toast("Every tab is unticked; reject instead, or tick some tabs.");
+      return;
+    }
+  }
+  const next = nextPendingAfter(b.id);
+  state.busy.add(b.id);
+  renderSections();
+  try {
+    const res = await rpc<Batch>("batch.resolve", params);
+    state.focusedCard = next;
+    if (decision === "accept") {
+      const skipped = res.items.filter((i) => i.outcome === "skipped_changed" || i.outcome === "skipped_gone").length;
+      const errors = res.items.filter((i) => i.outcome === "error").length;
+      if (errors) toast(`${plural(errors, "tab")} failed: ${res.items.find((i) => i.outcome === "error")?.error ?? ""}`);
+      else if (skipped) toast(`Accepted; ${plural(skipped, "tab")} skipped because it changed or closed.`, "info");
+    }
+  } catch (e) {
+    toast((e as Error).message);
+  } finally {
+    state.busy.delete(b.id);
+    await refresh();
+    if (state.focusedCard) focusCard(state.focusedCard);
+  }
+}
+
+async function undo(b: Batch): Promise<void> {
+  if (state.busy.has(b.id)) return;
+  if (!((b.status === "applied" || b.status === "accepted") && b.undoable)) return;
+  state.busy.add(b.id);
+  try {
+    await rpc<Batch>("batch.undo", { batchId: b.id });
+    toast(`Undid ${b.id}`, "info");
+  } catch (e) {
+    toast((e as Error).message);
+  } finally {
+    state.busy.delete(b.id);
+    await refresh();
+  }
+}
+
+async function undoSession(): Promise<void> {
+  const s = state.session;
+  if (!s) return;
+  const n = s.batches.filter((b) => (b.status === "applied" || b.status === "accepted") && b.undoable).length;
+  if (n === 0) return;
+  if (!confirm(`Undo ${plural(n, "batch", "batches")} in ${s.title || s.id}, newest first?`)) return;
+  try {
+    await rpc<Session>("session.undo", { sessionId: s.id });
+    toast(`Undid ${plural(n, "batch", "batches")}`, "info");
+  } catch (e) {
+    toast((e as Error).message);
+  }
+  await refresh();
+}
+
+async function markDone(): Promise<void> {
+  const s = state.session;
+  if (!s || !s.current || s.done) return;
+  try {
+    await rpc<Session>("session.done", { sessionId: s.id });
+    toast("Marked done. A waiting agent will carry on.", "info");
+  } catch (e) {
+    toast((e as Error).message);
+  }
+  await refresh();
+}
+
+async function switchToTab(tabId: number): Promise<void> {
+  try {
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+  } catch (e) {
+    toast(`Could not switch to the tab: ${(e as Error).message}`);
+  }
+}
+
+// ---------------------------------------------------------------- events
+
+function onMainClick(e: MouseEvent): void {
+  const target = e.target as HTMLElement;
+  const card = target.closest<HTMLElement>(".card");
+  if (!card) return;
+  const id = card.dataset.batch!;
+  const b = batchById(id);
+  if (!b) return;
+  if (state.focusedCard !== id) {
+    state.focusedCard = id;
+    for (const c of cards()) c.classList.toggle("focused", c.dataset.batch === id);
+  }
+  const actionEl = target.closest<HTMLElement>("[data-action]");
+  const row = target.closest<HTMLElement>(".row");
+  if (row) {
+    state.focusedRow.set(id, Number(row.dataset.idx));
+    updateRowFocus();
+  }
+  const action = actionEl?.dataset.action;
+  switch (action) {
+    case "switch":
+      e.preventDefault();
+      if (row) void switchToTab(Number(row.dataset.tab));
+      return;
+    case "toggle":
+      e.preventDefault();
+      if (row) setTimeout(() => toggleRow(b, Number(row.dataset.idx)), 0);
+      return;
+    case "accept":
+      void resolve(b, "accept");
+      return;
+    case "reject":
+      void resolve(b, "reject");
+      return;
+    case "undo":
+      void undo(b);
+      return;
+    case "expand":
+      toggleExpand(id);
+      return;
+    case "mode-close":
+    case "mode-bookmark": {
+      const d = draftFor(b);
+      d.action = action === "mode-close" ? { type: "close" } : { type: "bookmark", folder: d.folder, close: true };
+      rebuildCard(b);
+      if (action === "mode-bookmark") cardById(id)?.querySelector<HTMLInputElement>("input.folder")?.focus();
+      return;
+    }
+    case "color": {
+      const d = draftFor(b);
+      const c = actionEl!.dataset.color as Color;
+      if (d.action.type === "group" && !("groupId" in d.action)) d.action = { ...d.action, color: c };
+      for (const btn of card.querySelectorAll<HTMLElement>(".swatch-btn")) {
+        btn.setAttribute("aria-checked", String(btn.dataset.color === c));
+      }
+      return;
+    }
+  }
+  if (card.classList.contains("compact") && target.closest(".line") && !actionEl) toggleExpand(id);
+}
+
+function rebuildCard(b: Batch): void {
+  cardCache.delete(b.id);
+  renderSections();
+  focusCard(b.id, false);
+}
+
+function onMainInput(e: Event): void {
+  const target = e.target as HTMLInputElement;
+  const card = target.closest<HTMLElement>(".card");
+  if (!card) return;
+  const b = batchById(card.dataset.batch!);
+  if (!b || b.status !== "pending") return;
+  const d = draftFor(b);
+  switch (target.dataset.action) {
+    case "note":
+      d.note = target.value;
+      break;
+    case "folder":
+      d.folder = target.value;
+      if (d.action.type === "bookmark") d.action = { ...d.action, folder: target.value };
+      break;
+    case "bookmark-close":
+      if (d.action.type === "bookmark") d.action = { ...d.action, close: target.checked };
+      break;
+    case "group-title":
+      if (d.action.type === "group" && !("groupId" in d.action)) d.action = { ...d.action, title: target.value };
+      break;
+  }
+}
+
+function isTyping(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) return !["checkbox", "radio", "button", "submit"].includes(el.type);
+  return false;
+}
+
+function onKeyDown(e: KeyboardEvent): void {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const legend = $("#legend");
+  if (isTyping(e.target)) {
+    if (e.key === "Escape") {
+      (e.target as HTMLElement).blur();
+      const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
+      if (card) focusCard(card.dataset.batch ?? null, false);
+      e.preventDefault();
+    } else if (e.key === "Enter" && (e.target as HTMLElement).dataset.action === "note") {
+      const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
+      const b = batchById(card?.dataset.batch ?? null);
+      if (b) {
+        e.preventDefault();
+        void resolve(b, "accept");
+      }
+    }
+    return;
+  }
+  const b = batchById(state.focusedCard);
+  const key = e.key;
+  let handled = true;
+  switch (key) {
+    case "j":
+    case "ArrowDown":
+      moveCard(1);
+      break;
+    case "k":
+    case "ArrowUp":
+      moveCard(-1);
+      break;
+    case "J":
+      moveRow(1);
+      break;
+    case "K":
+      moveRow(-1);
+      break;
+    case "x":
+      if (b && state.focusedCard) {
+        const idx = state.focusedRow.get(state.focusedCard) ?? 0;
+        if (!state.focusedRow.has(state.focusedCard)) {
+          state.focusedRow.set(state.focusedCard, 0);
+          updateRowFocus();
+        }
+        toggleRow(b, idx);
+      }
+      break;
+    case "a":
+      if (b) void resolve(b, "accept");
+      break;
+    case "r":
+      if (b) void resolve(b, "reject");
+      break;
+    case "n": {
+      const note = cardById(state.focusedCard)?.querySelector<HTMLInputElement>("input.note");
+      if (note) note.focus();
+      break;
+    }
+    case "u":
+      if (b) void undo(b);
+      break;
+    case "e":
+      if (state.focusedCard) toggleExpand(state.focusedCard);
+      break;
+    case "o":
+    case "Enter": {
+      if (!b || !state.focusedCard) {
+        handled = false;
+        break;
+      }
+      const idx = state.focusedRow.get(state.focusedCard);
+      const item = idx !== undefined ? b.items[idx] : undefined;
+      if (item && state.tabs.has(item.tabId)) void switchToTab(item.tabId);
+      else handled = false;
+      break;
+    }
+    case "D":
+      void markDone();
+      break;
+    case "?":
+      legend.hidden = !legend.hidden;
+      break;
+    case "Escape":
+      if (!legend.hidden) legend.hidden = true;
+      else handled = false;
+      break;
+    default:
+      handled = false;
+  }
+  if (handled) e.preventDefault();
+}
+
+// ------------------------------------------------------------------ boot
+
+function boot(): void {
+  const main = $("main");
+  main.addEventListener("click", onMainClick);
+  main.addEventListener("input", onMainInput);
+  main.addEventListener("change", onMainInput);
+  document.addEventListener("keydown", onKeyDown);
+
+  $("#instance-name").addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest("button.instance-name")) startRename();
+  });
+  $("#done").addEventListener("click", () => void markDone());
+  $("#undo-session").addEventListener("click", () => void undoSession());
+  $("#help").addEventListener("click", () => {
+    const l = $("#legend");
+    l.hidden = !l.hidden;
+  });
+  $("#legend-close").addEventListener("click", () => ($("#legend").hidden = true));
+  $<HTMLSelectElement>("#session-picker").addEventListener("change", (e) => {
+    const v = (e.target as HTMLSelectElement).value;
+    const picked = state.sessions.find((s) => s.id === v);
+    state.pickedSessionId = picked && !picked.current ? v : null;
+    state.focusedCard = null;
+    void refresh();
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    const keys = Object.keys(changes);
+    if (keys.some((k) => k === "sessions" || k.startsWith("batches:"))) scheduleRefresh();
+    else if (keys.some((k) => k === "instance" || k === "connection")) {
+      void loadHeaderState().then(() => {
+        renderHeader();
+        renderNaming();
+      });
+    }
+  });
+  const tabsChanged = () => scheduleTabs();
+  chrome.tabs.onCreated.addListener(tabsChanged);
+  chrome.tabs.onRemoved.addListener(tabsChanged);
+  chrome.tabs.onUpdated.addListener((_id, info) => {
+    if (info.url || info.title || info.status || info.pinned !== undefined || info.audible !== undefined || info.discarded !== undefined || info.groupId !== undefined) {
+      tabsChanged();
+    }
+  });
+  chrome.tabs.onActivated.addListener(tabsChanged);
+  if (chrome.tabGroups) {
+    chrome.tabGroups.onUpdated.addListener(tabsChanged);
+    chrome.tabGroups.onRemoved.addListener(tabsChanged);
+  }
+  for (const ev of [chrome.bookmarks.onCreated, chrome.bookmarks.onRemoved, chrome.bookmarks.onChanged, chrome.bookmarks.onMoved]) {
+    (ev as chrome.events.Event<() => void>).addListener(scheduleFolders);
+  }
+  // Relative times and 24 h expiry.
+  setInterval(() => scheduleRefresh(0), 60_000);
+
+  void refresh();
+  void refreshTabs();
+  void refreshFolders();
+}
+
+boot();

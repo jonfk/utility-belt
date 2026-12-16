@@ -15,6 +15,7 @@ UTILITY_BELT_PROGRAMS=(
   prune-openapi
   start-ssh-proxy
   sync-github-keys
+  tab-triage
   tmuxp-lite
   whos-listening-ports
   yt-transcript

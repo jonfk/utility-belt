@@ -1,0 +1,527 @@
+// One dispatcher for every protocol method, for both the agent (native port)
+// and the user (review page). The actor decides `resolvedBy`.
+import {
+  assertPending,
+  canUndo,
+  isGroupLevel,
+  newBatch,
+  parseBatchInputs,
+  parseMode,
+  parseResolution,
+  parseStatus,
+  resolveBatch,
+  summarize,
+  toWireBatch,
+  undoOrder,
+  withdrawBatch,
+} from "../lib/batches";
+import { mapBookmarkTree, type RawBookmarkNode } from "../lib/bookmarks";
+import { collapseBlankLines, isScriptableUrl, truncate } from "../lib/content";
+import { slugify } from "../lib/slug";
+import { assembleSnapshot, tabUrl, type RawGroup } from "../lib/snapshot";
+import type { Actor, Batch, BatchInput, Item, Session, SessionRecord, Snapshot } from "../lib/types";
+import { RpcError } from "../lib/types";
+import { checkSupported, executeBatch, undoBatch } from "./execute";
+import { historyFor } from "./history";
+import { sendEvent } from "./native";
+import {
+  currentOf,
+  expirePending,
+  findBatch,
+  getBatches,
+  getInstance,
+  getLedger,
+  getSessions,
+  loadSession,
+  newSessionRecord,
+  nextId,
+  putBatches,
+  putInstance,
+  putSessions,
+  serialize,
+} from "./store";
+import { errorMessage, groupOrNull, groupsSupported, tabOrNull, windowExists } from "./tabs";
+import { addWaiter, readyReason } from "./waiters";
+
+type Params = Record<string, unknown>;
+
+function asParams(raw: unknown): Params {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new RpcError("invalid_params", "params must be an object");
+  return raw as Params;
+}
+
+function optString(p: Params, key: string): string | undefined {
+  const v = p[key];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== "string") throw new RpcError("invalid_params", `${key} must be a string`);
+  return v;
+}
+
+function wireSession(s: Session): Session {
+  return { ...s, batches: s.batches.map(toWireBatch) };
+}
+
+export const REVIEW_PATH = "review.html";
+
+export async function dispatch(method: string, rawParams: unknown, actor: Actor): Promise<unknown> {
+  try {
+    const p = asParams(rawParams);
+    switch (method) {
+      case "whoami":
+        return await whoami();
+      case "instance.rename":
+        return await rename(p);
+      case "snapshot":
+        return await snapshot();
+      case "bookmarks":
+        return await bookmarks(p);
+      case "content":
+        return await content(p);
+      case "session.start":
+        return await sessionStart(p);
+      case "session.list":
+        return await sessionList();
+      case "session.show":
+        return await sessionShow(p);
+      case "session.undo":
+        return await sessionUndo(p);
+      case "session.done":
+        // Extension-internal: the review page's Done button.
+        if (actor !== "user") throw new RpcError("unknown_method", "session.done is only available to the review page");
+        return await sessionDone(p);
+      case "batch.submit":
+        return await batchSubmit(p);
+      case "batch.list":
+        return await batchList(p);
+      case "batch.resolve":
+        return await batchResolve(p, actor);
+      case "batch.withdraw":
+        return await batchWithdraw(p, actor);
+      case "batch.undo":
+        return await batchUndo(p);
+      case "wait":
+        return await wait(p);
+      case "review.open":
+        return await openReview();
+      default:
+        throw new RpcError("unknown_method", `unknown method ${method}`);
+    }
+  } catch (e) {
+    if (e instanceof RpcError) throw e;
+    throw new RpcError("internal", errorMessage(e));
+  }
+}
+
+// ----------------------------------------------------------------- instance
+
+async function whoami() {
+  const inst = await serialize(getInstance);
+  return {
+    instanceId: inst.instanceId,
+    name: inst.name,
+    browser: inst.browser,
+    profileName: inst.profileName,
+    extensionVersion: chrome.runtime.getManifest().version,
+    hostVersion: inst.hostVersion,
+    pid: null,
+  };
+}
+
+async function rename(p: Params) {
+  const raw = optString(p, "name");
+  const name = raw === undefined ? "" : slugify(raw);
+  if (!name) throw new RpcError("invalid_params", "name must contain at least one letter or digit");
+  await serialize(async () => {
+    const inst = await getInstance();
+    inst.name = name;
+    await putInstance(inst);
+  });
+  sendEvent({ event: "renamed", name });
+  return { name };
+}
+
+// ----------------------------------------------------------------- snapshot
+
+/** Expires stale proposals (a read) and returns the current session summary. */
+async function readCurrentSummary() {
+  return serialize(async () => {
+    await expirePending("timeout", Date.now());
+    const sessions = await getSessions();
+    const cur = currentOf(sessions);
+    return cur ? summarize(cur, cur.id) : null;
+  });
+}
+
+async function snapshot(): Promise<Snapshot> {
+  const [windows, tabs, groups, ledger, session] = await Promise.all([
+    chrome.windows.getAll({}),
+    chrome.tabs.query({}),
+    groupsSupported() ? chrome.tabGroups.query({}).catch(() => [] as chrome.tabGroups.TabGroup[]) : Promise.resolve([]),
+    getLedger(),
+    readCurrentSummary(),
+  ]);
+  // The extension's own pages (the review page) are not tabs to triage.
+  const own = chrome.runtime.getURL("");
+  const triageable = tabs.filter((t) => !tabUrl(t).startsWith(own));
+  const history = await historyFor(triageable.map(tabUrl));
+  return assembleSnapshot({
+    now: Date.now(),
+    windows,
+    groups: groups as RawGroup[],
+    tabs: triageable,
+    ledger,
+    history,
+    session,
+  });
+}
+
+async function bookmarks(p: Params) {
+  const foldersOnly = p.foldersOnly === true;
+  const tree = await chrome.bookmarks.getTree();
+  return mapBookmarkTree((tree[0]?.children ?? []) as RawBookmarkNode[], foldersOnly);
+}
+
+// ------------------------------------------------------------------ content
+
+function waitForComplete(tabId: number, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const finish = (err?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      chrome.tabs.onRemoved.removeListener(removed);
+      if (err) reject(err);
+      else resolve();
+    };
+    const listener = (id: number, info: chrome.tabs.OnUpdatedInfo) => {
+      if (id === tabId && info.status === "complete") finish();
+    };
+    const removed = (id: number) => {
+      if (id === tabId) finish(new RpcError("not_found", `tab ${tabId} was closed while loading`));
+    };
+    const timer = setTimeout(() => finish(new RpcError("not_loaded", `tab ${tabId} did not finish loading in 30 s`)), timeoutMs);
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.onRemoved.addListener(removed);
+    void chrome.tabs.get(tabId).then(
+      (t) => {
+        if (t.status === "complete" && !t.discarded) finish();
+      },
+      () => undefined,
+    );
+  });
+}
+
+async function content(p: Params) {
+  const tabId = p.tabId;
+  if (typeof tabId !== "number" || !Number.isInteger(tabId)) throw new RpcError("invalid_params", "tabId must be an integer");
+  let maxChars = 4000;
+  if (p.maxChars !== undefined && p.maxChars !== null) {
+    if (typeof p.maxChars !== "number" || p.maxChars < 0) throw new RpcError("invalid_params", "maxChars must be a non-negative number");
+    maxChars = Math.floor(p.maxChars);
+  }
+  const load = p.load === true;
+  let tab = await tabOrNull(tabId);
+  if (!tab) throw new RpcError("not_found", `no tab ${tabId}`);
+  const url = tabUrl(tab);
+  if (!isScriptableUrl(url)) throw new RpcError("unsupported", `the browser does not allow reading ${url || "this page"}`);
+  let loaded = false;
+  if (tab.discarded || tab.status === "unloaded") {
+    if (!load) throw new RpcError("not_loaded", `tab ${tabId} is not loaded; pass load: true to load it`);
+    const done = waitForComplete(tabId, 30_000);
+    // Swallow until awaited below so an early rejection is not reported as unhandled.
+    done.catch(() => undefined);
+    try {
+      await chrome.tabs.reload(tabId);
+    } catch {
+      await chrome.tabs.update(tabId, { url });
+    }
+    await done;
+    loaded = true;
+    tab = (await tabOrNull(tabId)) ?? tab;
+  }
+  let text: string;
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => document.body?.innerText ?? "",
+    });
+    text = typeof res?.result === "string" ? res.result : "";
+  } catch (e) {
+    const msg = errorMessage(e);
+    if (/cannot (access|be scripted)|cannot script|extensions gallery|chrome:\/\//i.test(msg)) {
+      throw new RpcError("unsupported", msg);
+    }
+    throw new RpcError("internal", msg);
+  }
+  const full = collapseBlankLines(text);
+  const cut = truncate(full, maxChars);
+  return {
+    tabId,
+    url: tabUrl(tab),
+    title: tab.title ?? "",
+    text: cut.text,
+    totalChars: full.length,
+    truncated: cut.truncated,
+    loaded,
+  };
+}
+
+// ----------------------------------------------------------------- sessions
+
+async function sessionStart(p: Params): Promise<Session> {
+  const title = optString(p, "title") ?? "";
+  return serialize(async () => {
+    const now = Date.now();
+    await expirePending("new_session", now);
+    const sessions = await getSessions();
+    for (const s of sessions) if (s.endedAt === null) s.endedAt = now;
+    const rec = newSessionRecord(await nextId("session"), title, now);
+    sessions.push(rec);
+    await putSessions(sessions);
+    return loadSession(rec, rec.id);
+  });
+}
+
+async function sessionList() {
+  return serialize(async () => {
+    await expirePending("timeout", Date.now());
+    const sessions = await getSessions();
+    const cur = currentOf(sessions);
+    return sessions
+      .slice()
+      .reverse()
+      .map((s) => summarize(s, cur?.id ?? null));
+  });
+}
+
+function pickSession(sessions: SessionRecord[], sessionId: string | undefined): SessionRecord {
+  const cur = currentOf(sessions);
+  const rec = sessionId === undefined ? cur : sessions.find((s) => s.id === sessionId);
+  if (!rec) throw new RpcError("not_found", sessionId ? `no session ${sessionId}` : "no current session");
+  return rec;
+}
+
+async function sessionShow(p: Params): Promise<Session> {
+  const sessionId = optString(p, "sessionId");
+  return serialize(async () => {
+    await expirePending("timeout", Date.now());
+    const sessions = await getSessions();
+    const rec = pickSession(sessions, sessionId);
+    return wireSession(await loadSession(rec, currentOf(sessions)?.id ?? null));
+  });
+}
+
+async function sessionDone(p: Params): Promise<Session> {
+  const sessionId = optString(p, "sessionId");
+  return serialize(async () => {
+    const sessions = await getSessions();
+    const rec = pickSession(sessions, sessionId);
+    rec.done = true;
+    await putSessions(sessions);
+    return wireSession(await loadSession(rec, currentOf(sessions)?.id ?? null));
+  });
+}
+
+async function sessionUndo(p: Params): Promise<Session> {
+  const sessionId = optString(p, "sessionId");
+  return serialize(async () => {
+    const sessions = await getSessions();
+    const rec = pickSession(sessions, sessionId);
+    const batches = await getBatches(rec.id);
+    for (const target of undoOrder(batches)) {
+      const idx = batches.findIndex((b) => b.id === target.id);
+      try {
+        await undoBatch(target);
+        batches[idx] = markUndone(target);
+      } catch (e) {
+        console.warn(`undo of ${target.id} failed`, e);
+      }
+    }
+    await putBatches(rec.id, batches, sessions);
+    return wireSession(await loadSession(rec, currentOf(sessions)?.id ?? null));
+  });
+}
+
+function markUndone(b: Batch): Batch {
+  return { ...b, status: "undone", undoneAt: Date.now(), undoable: false };
+}
+
+// ------------------------------------------------------------------ batches
+
+async function captureItems(input: BatchInput): Promise<Item[]> {
+  const toItem = (t: chrome.tabs.Tab): Item => ({
+    tabId: t.id!,
+    url: tabUrl(t),
+    title: t.title ?? "",
+    favIconUrl: t.favIconUrl ? t.favIconUrl : null,
+    windowId: t.windowId,
+    index: t.index,
+    groupId: t.groupId ?? -1,
+    selected: true,
+    outcome: null,
+    error: null,
+  });
+  if (isGroupLevel(input.action)) {
+    const tabs = await chrome.tabs.query({ groupId: input.action.groupId });
+    return tabs.sort((a, b) => a.index - b.index).map(toItem);
+  }
+  const items: Item[] = [];
+  for (const id of input.tabs ?? []) {
+    const tab = await tabOrNull(id);
+    if (!tab) throw new RpcError("not_found", `no tab ${id}`);
+    items.push(toItem(tab));
+  }
+  return items;
+}
+
+/** Validates everything a batch names exists, before anything is executed. */
+async function validateTargets(input: BatchInput): Promise<void> {
+  const a = input.action;
+  checkSupported(a);
+  for (const id of input.tabs ?? []) {
+    if (!(await tabOrNull(id))) throw new RpcError("not_found", `no tab ${id}`);
+  }
+  if ((a.type === "group" && "groupId" in a) || isGroupLevel(a)) {
+    const gid = (a as { groupId: number }).groupId;
+    if (!(await groupOrNull(gid))) throw new RpcError("not_found", `no group ${gid}`);
+  }
+  if ("windowId" in a && a.windowId !== undefined && !(await windowExists(a.windowId))) {
+    throw new RpcError("not_found", `no window ${a.windowId}`);
+  }
+}
+
+async function batchSubmit(p: Params): Promise<Batch[]> {
+  const mode = parseMode(p.mode);
+  const inputs = parseBatchInputs(p.batches);
+  return serialize(async () => {
+    const now = Date.now();
+    await expirePending("timeout", now);
+    for (const input of inputs) await validateTargets(input);
+    const captured: Item[][] = [];
+    for (const input of inputs) captured.push(await captureItems(input));
+
+    const sessions = await getSessions();
+    let rec = currentOf(sessions);
+    if (!rec) {
+      rec = newSessionRecord(await nextId("session"), "", now);
+      sessions.push(rec);
+    }
+    const batches = await getBatches(rec.id);
+    const out: Batch[] = [];
+    for (const [i, input] of inputs.entries()) {
+      let batch = newBatch(await nextId("batch"), rec.id, mode, input, captured[i]!, now);
+      if (mode === "apply") batch = await executeBatch(batch);
+      batches.push(batch);
+      out.push(batch);
+    }
+    if (mode === "propose") rec.done = false;
+    await putBatches(rec.id, batches, sessions);
+    return out.map(toWireBatch);
+  });
+}
+
+async function batchList(p: Params): Promise<Batch[]> {
+  const sessionId = optString(p, "sessionId");
+  const status = parseStatus(p.status);
+  return serialize(async () => {
+    await expirePending("timeout", Date.now());
+    const sessions = await getSessions();
+    const cur = currentOf(sessions);
+    if (sessionId === undefined && !cur) return [];
+    const rec = pickSession(sessions, sessionId);
+    const batches = await getBatches(rec.id);
+    return batches.filter((b) => !status || b.status === status).map(toWireBatch);
+  });
+}
+
+async function batchResolve(p: Params, actor: Actor): Promise<Batch> {
+  const batchId = optString(p, "batchId") ?? "";
+  const resolution = parseResolution(p, actor, Date.now());
+  return serialize(async () => {
+    await expirePending("timeout", Date.now());
+    const found = await findBatch(batchId);
+    const current = found.batches[found.index]!;
+    assertPending(current);
+    let next = resolveBatch(current, resolution);
+    if (next.status === "accepted") {
+      checkSupported(next.action);
+      next = await executeBatch(next);
+    }
+    found.batches[found.index] = next;
+    await putBatches(found.session.id, found.batches, found.sessions);
+    return toWireBatch(next);
+  });
+}
+
+async function batchWithdraw(p: Params, actor: Actor): Promise<Batch> {
+  const batchId = optString(p, "batchId") ?? "";
+  return serialize(async () => {
+    await expirePending("timeout", Date.now());
+    const found = await findBatch(batchId);
+    const next = withdrawBatch(found.batches[found.index]!, actor, Date.now());
+    found.batches[found.index] = next;
+    await putBatches(found.session.id, found.batches, found.sessions);
+    return toWireBatch(next);
+  });
+}
+
+async function batchUndo(p: Params): Promise<Batch> {
+  const batchId = optString(p, "batchId") ?? "";
+  return serialize(async () => {
+    const found = await findBatch(batchId);
+    const batch = found.batches[found.index]!;
+    if (!canUndo(batch)) {
+      throw new RpcError(
+        "invalid_params",
+        batch.status === "applied" || batch.status === "accepted"
+          ? `batch ${batch.id} can no longer be undone`
+          : `batch ${batch.id} is ${batch.status}; only applied or accepted batches can be undone`,
+      );
+    }
+    await undoBatch(batch);
+    const next = markUndone(batch);
+    found.batches[found.index] = next;
+    await putBatches(found.session.id, found.batches, found.sessions);
+    return toWireBatch(next);
+  });
+}
+
+// --------------------------------------------------------------------- wait
+
+async function wait(p: Params) {
+  let timeoutMs = 600_000;
+  if (p.timeoutMs !== undefined && p.timeoutMs !== null) {
+    if (typeof p.timeoutMs !== "number" || p.timeoutMs < 0) throw new RpcError("invalid_params", "timeoutMs must be a non-negative number");
+    timeoutMs = p.timeoutMs;
+  }
+  const session = await serialize(async () => {
+    await expirePending("timeout", Date.now());
+    const sessions = await getSessions();
+    const cur = currentOf(sessions);
+    return cur ? loadSession(cur, cur.id) : null;
+  });
+  if (!session) throw new RpcError("not_found", "no current session");
+  const reason = readyReason(session);
+  if (reason) return { reason, session: wireSession(session) };
+  const res = await addWaiter(timeoutMs);
+  if (!res) throw new RpcError("not_found", "no current session");
+  return { reason: res.reason, session: wireSession(res.session) };
+}
+
+// ------------------------------------------------------------------- review
+
+export async function openReview(): Promise<{ tabId: number }> {
+  const url = chrome.runtime.getURL(REVIEW_PATH);
+  const existing = (await chrome.tabs.query({})).find((t) => (t.url ?? t.pendingUrl ?? "").split(/[?#]/)[0] === url);
+  if (existing?.id !== undefined) {
+    await chrome.tabs.update(existing.id, { active: true });
+    await chrome.windows.update(existing.windowId, { focused: true }).catch(() => undefined);
+    return { tabId: existing.id };
+  }
+  const created = await chrome.tabs.create({ url, active: true });
+  if (created.windowId !== undefined) await chrome.windows.update(created.windowId, { focused: true }).catch(() => undefined);
+  return { tabId: created.id! };
+}

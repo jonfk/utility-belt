@@ -1,0 +1,15 @@
+{
+  "name": "tab-triage-extension",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun run build.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "@types/chrome": "^0.3.10",
+    "typescript": "^7.0.2"
+  }
+}
