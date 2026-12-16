@@ -467,7 +467,7 @@ A `pending` batch becomes `expired` when:
 | Action | Undo |
 | --- | --- |
 | `close` | recreate each tab (same URL, window, index, pinned state, inactive), put it back in its group — recreating the group with its old title and color if it no longer exists — and discard it so it doesn't load until visited |
-| `bookmark` | remove the created bookmarks; remove folders the action created if they are empty; reopen tabs if `close` was set |
+| `bookmark` | remove the created bookmarks; remove folders the action created if they are empty; reopen the tabs it closed if `close` was set (a tab that was bookmarked but could not be closed keeps outcome `done`, with an `error` saying so, and is not reopened) |
 | `group` | return each tab to its previous group, or ungroup it, and to its previous index |
 | `ungroup` | put each tab back in its previous group (recreated if gone) |
 | `update_group` | restore the previous title, color, collapsed |

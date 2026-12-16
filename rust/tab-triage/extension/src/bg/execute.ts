@@ -89,12 +89,46 @@ async function liveItems(batch: Batch): Promise<{ item: Item; tab: chrome.tabs.T
   return live;
 }
 
+/**
+ * Closes the items' tabs and returns the ones still open, with why.
+ * `chrome.tabs.remove` can stop part-way through a list, so after a failure
+ * each tab is retried alone, and a tab that is already gone counts as closed.
+ */
+async function removeTabs(items: Item[]): Promise<Map<Item, string>> {
+  const notClosed = new Map<Item, string>();
+  if (items.length === 0) return notClosed;
+  try {
+    await chrome.tabs.remove(items.map((i) => i.tabId));
+  } catch {
+    for (const item of items) {
+      if (!(await tabOrNull(item.tabId))) continue;
+      try {
+        await chrome.tabs.remove(item.tabId);
+      } catch (e) {
+        notClosed.set(item, errorMessage(e));
+      }
+    }
+  }
+  return notClosed;
+}
+
 async function closeLive(live: { item: Item; tab: chrome.tabs.Tab }[]): Promise<void> {
   for (const { item, tab } of live) await recordPlacement(item, tab);
-  await runEach(
-    live.map((l) => l.item),
-    (ids) => chrome.tabs.remove(ids),
-  );
+  const notClosed = await removeTabs(live.map((l) => l.item));
+  for (const { item } of live) {
+    const why = notClosed.get(item);
+    if (why === undefined) item.outcome = "done";
+    else fail([item], why);
+  }
+}
+
+/** A bookmarked tab that stayed open: undo removes its bookmark but must not reopen it. */
+function keptOpen(item: Item, why: string): void {
+  item.error = `bookmarked but not closed: ${why}`;
+  if (item.undo) {
+    delete item.undo.url;
+    delete item.undo.pinned;
+  }
 }
 
 async function bookmarkRoots(): Promise<RawBookmarkNode[]> {
@@ -170,17 +204,8 @@ export async function executeBatch(batch: Batch): Promise<Batch> {
           await recordPlacement(item, tab);
           if (bookmarkId && item.undo) item.undo.bookmarkId = bookmarkId;
         }
-        try {
-          await chrome.tabs.remove(toClose.map((l) => l.item.tabId));
-        } catch (e) {
-          for (const l of toClose) {
-            try {
-              await chrome.tabs.remove(l.item.tabId);
-            } catch {
-              l.item.error = `bookmarked but not closed: ${errorMessage(e)}`;
-            }
-          }
-        }
+        const notClosed = await removeTabs(toClose.map((l) => l.item));
+        for (const [item, why] of notClosed) keptOpen(item, why);
       }
       break;
     }
