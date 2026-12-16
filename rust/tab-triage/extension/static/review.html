@@ -24,6 +24,15 @@
         <button id="undo-session" type="button" title="Undo every applied and accepted batch in this session">
           Undo session
         </button>
+        <button
+          id="prefs-open"
+          type="button"
+          title="Standing instructions for the agent that triages this profile (p)"
+          aria-controls="prefs"
+          aria-expanded="false"
+        >
+          Preferences
+        </button>
         <button id="done" type="button" class="primary">Done</button>
         <button id="help" type="button" class="icon" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
           ?
@@ -35,6 +44,33 @@
 
     <main>
       <section id="naming" class="naming" hidden></section>
+      <!-- Static, and never touched by the page's re-renders, so nothing can take the focus out of it. -->
+      <section id="prefs" class="prefs" hidden aria-labelledby="prefs-title">
+        <div class="prefs-head">
+          <h2 id="prefs-title">Preferences</h2>
+          <code id="prefs-path" class="prefs-path"></code>
+          <button id="prefs-close" type="button" class="icon" aria-label="Close preferences" title="Close (Esc)">
+            &times;
+          </button>
+        </div>
+        <p id="prefs-help" class="prefs-help muted">
+          Standing instructions for the agent that triages this profile. One preference per line, for example: Never
+          close tabs in the Reading group.
+        </p>
+        <div id="prefs-notices" class="prefs-notices" role="status" aria-live="polite"></div>
+        <textarea
+          id="prefs-text"
+          class="prefs-text"
+          spellcheck="false"
+          readonly
+          aria-labelledby="prefs-title"
+          aria-describedby="prefs-help prefs-notices"
+        ></textarea>
+        <div class="prefs-foot">
+          <span id="prefs-size" class="muted small"></span>
+          <button id="prefs-save" type="button" class="primary" disabled title="Save (Ctrl+S / ⌘S)">Save</button>
+        </div>
+      </section>
       <section id="pending" class="section"></section>
       <section id="applied" class="section"></section>
       <section id="resolved" class="section"></section>
@@ -68,10 +104,14 @@
         <dd>undo the focused batch</dd>
         <dt><kbd>e</kbd></dt>
         <dd>expand / collapse</dd>
+        <dt><kbd>p</kbd></dt>
+        <dd>
+          open / close the agent's preferences for this profile (<kbd>⌘S</kbd> / <kbd>Ctrl</kbd>+<kbd>S</kbd> saves)
+        </dd>
         <dt><kbd>D</kbd></dt>
         <dd>Done: tell a waiting agent you have finished</dd>
         <dt><kbd>Esc</kbd></dt>
-        <dd>leave a text field (the note is kept)</dd>
+        <dd>leave a text field (the note is kept); again: close the preferences</dd>
         <dt><kbd>?</kbd></dt>
         <dd>show / hide this legend</dd>
       </dl>

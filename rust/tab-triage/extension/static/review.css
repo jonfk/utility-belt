@@ -290,6 +290,88 @@ main {
   font-weight: 600;
 }
 
+.prefs {
+  margin: 4px 0 12px;
+  padding: 10px 12px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+.prefs-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.prefs-head h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.prefs-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+.prefs-help {
+  margin: 6px 0 8px;
+}
+.prefs-notices p {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--muted);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+.prefs-notices p.warn {
+  border-left-color: var(--warn);
+}
+.prefs-notices p.error {
+  border-left-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+.prefs-notices code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.prefs-notices button {
+  margin-left: 6px;
+  padding: 0 8px;
+}
+.prefs-text {
+  display: block;
+  width: 100%;
+  min-height: 16em;
+  max-height: 70vh;
+  padding: 8px 10px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  tab-size: 4;
+}
+.prefs-text[readonly] {
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.prefs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+.prefs-foot .error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .section {
   margin-top: 18px;
 }

@@ -11,6 +11,14 @@ import {
   type Choice,
   type Mode,
 } from "./lib/choice";
+import {
+  prefsContentProblem,
+  prefsPanelView,
+  prefsPath,
+  PREFS_MAX_BYTES,
+  type PrefsFile,
+  type PrefsNotice,
+} from "./lib/prefs";
 import { reconcile } from "./lib/reconcile";
 import {
   acceptLabel,
@@ -419,6 +427,218 @@ function renderNaming(): void {
     error,
   );
   update();
+}
+
+// ----------------------------------------------------------- preferences
+
+/**
+ * The Preferences panel: the profile's AGENTS.md, which the agent reads at the
+ * start of every run. The daemon reads and writes the file; the panel is
+ * static HTML that no re-render touches, so the text and the focus stay put.
+ */
+const prefs = {
+  open: false,
+  /** The file was loaded into the box since the panel opened; only then can it be edited. */
+  loaded: false,
+  loading: false,
+  saving: false,
+  /** The file's content as last loaded or saved; the box is dirty when it differs. */
+  base: "",
+  exists: false,
+  path: null as string | null,
+  error: null as string | null,
+};
+
+const prefsText = (): HTMLTextAreaElement => $<HTMLTextAreaElement>("#prefs-text");
+const prefsDirty = (): boolean => prefs.loaded && prefsText().value !== prefs.base;
+
+function prefsView() {
+  return prefsPanelView({
+    named: !!state.instance?.name,
+    connected: state.connection?.state === "connected",
+    loaded: prefs.loaded,
+    loading: prefs.loading,
+    saving: prefs.saving,
+    exists: prefs.exists,
+    dirty: prefsDirty(),
+    tooLong: prefs.loaded && prefsContentProblem(prefsText().value) !== null,
+    error: prefs.error,
+  });
+}
+
+const daemonHint = (): Child[] => [
+  "The file is saved through the tab-triage daemon, which runs while an agent is working or after any ",
+  code("tab-triage"),
+  " command.",
+];
+
+function prefsNotice(n: PrefsNotice): HTMLElement {
+  switch (n) {
+    case "unnamed":
+      return h(
+        "p",
+        { class: "warn" },
+        "Name this profile first: preferences are kept per profile name.",
+        h("button", { type: "button", "data-prefs-action": "name" }, "Name this profile"),
+      );
+    case "disconnected":
+      return h(
+        "p",
+        { class: "warn" },
+        "Not connected to tab-triage, so the file cannot be loaded yet. ",
+        ...daemonHint(),
+      );
+    case "unsaved_kept":
+      return h(
+        "p",
+        { class: "warn" },
+        "Not connected to tab-triage. Your changes are not saved yet; they stay here until you can save them. ",
+        ...daemonHint(),
+      );
+    case "error":
+      return h("p", { class: "error" }, prefs.error ?? "");
+    case "loading":
+      return h("p", {}, "Loading…");
+    case "saving":
+      return h("p", {}, "Saving…");
+    case "too_long":
+      return h("p", { class: "error" }, prefsContentProblem(prefsText().value) ?? "");
+    case "no_file":
+      return h("p", {}, "There is no preferences file yet; Save creates it.");
+  }
+}
+
+/** Updates everything in the panel except the text itself. */
+function renderPrefs(): void {
+  const openBtn = $("#prefs-open");
+  openBtn.setAttribute("aria-expanded", String(prefs.open));
+  if (!prefs.open) return;
+  const name = state.instance?.name ?? null;
+  const text = prefsText();
+  const view = prefsView();
+  $("#prefs-path").textContent = prefs.path ?? (name ? prefsPath(name) : "");
+  // readOnly, never disabled: disabling the focused box would drop the focus.
+  text.readOnly = !view.editable;
+  $<HTMLButtonElement>("#prefs-save").disabled = !view.canSave;
+  const notices = $("#prefs-notices");
+  const key = JSON.stringify([view.notices, prefs.error, view.notices.includes("too_long") ? text.value.length : 0]);
+  if (notices.dataset.key !== key) {
+    notices.dataset.key = key;
+    notices.replaceChildren(...view.notices.map(prefsNotice));
+  }
+  const bytes = prefs.loaded ? new TextEncoder().encode(text.value).length : 0;
+  const size = $("#prefs-size");
+  size.textContent = bytes > PREFS_MAX_BYTES * 0.9 ? `${bytes} of ${PREFS_MAX_BYTES} bytes` : "";
+  size.classList.toggle("error", bytes > PREFS_MAX_BYTES);
+}
+
+/** Loads the file into the box, unless the box holds changes not yet saved. */
+async function loadPrefs(): Promise<void> {
+  if (prefs.loading || prefsDirty()) return;
+  if (!state.instance?.name || state.connection?.state !== "connected") {
+    renderPrefs();
+    return;
+  }
+  prefs.loading = true;
+  prefs.error = null;
+  renderPrefs();
+  try {
+    const file = await rpc<PrefsFile>("prefs.get");
+    prefs.path = file.path;
+    if (prefs.open && !prefsDirty()) {
+      prefs.base = file.content ?? "";
+      prefs.exists = file.content !== null;
+      prefsText().value = prefs.base;
+      prefs.loaded = true;
+    }
+  } catch (e) {
+    prefs.error = `Could not load the preferences: ${(e as Error).message}`;
+  } finally {
+    prefs.loading = false;
+    renderPrefs();
+  }
+}
+
+async function savePrefs(): Promise<void> {
+  if (!prefs.open || !prefsView().canSave) return;
+  const content = prefsText().value;
+  prefs.saving = true;
+  prefs.error = null;
+  renderPrefs();
+  try {
+    // Someone (the agent, an editor) may have changed the file since it was loaded.
+    const now = await rpc<PrefsFile>("prefs.get");
+    if (
+      ((now.content ?? "") !== prefs.base || (now.content !== null) !== prefs.exists) &&
+      !confirm("The preferences file changed since this panel loaded it. Replace it with your text?")
+    ) {
+      prefs.error =
+        "Not saved: the file changed since it was loaded. Copy your text, then close and reopen the panel to see the new version.";
+      return;
+    }
+    const res = await rpc<{ path: string }>("prefs.set", { content });
+    prefs.path = res.path;
+    prefs.base = content;
+    prefs.exists = true;
+    toast("Preferences saved", "info");
+  } catch (e) {
+    prefs.error = `Not saved: ${(e as Error).message}`;
+  } finally {
+    prefs.saving = false;
+    renderPrefs();
+  }
+}
+
+function openPrefs(): void {
+  const panel = $("#prefs");
+  prefs.open = true;
+  panel.hidden = false;
+  prefs.error = null;
+  renderPrefs();
+  panel.scrollIntoView({ block: "nearest" });
+  // Focus the box at once, even before it is editable, so no keystroke reaches the page's shortcuts.
+  prefsText().focus();
+  void loadPrefs();
+}
+
+/** Closes the panel, asking first when that would discard unsaved text. Returns whether it closed. */
+function closePrefs(): boolean {
+  if (!prefs.open || prefs.saving) return false;
+  if (prefsDirty() && !confirm("Discard your unsaved changes to the preferences?")) return false;
+  const panel = $("#prefs");
+  const hadFocus = panel.contains(document.activeElement);
+  prefs.open = false;
+  prefs.loaded = false;
+  prefs.error = null;
+  prefsText().value = "";
+  panel.hidden = true;
+  renderPrefs();
+  if (hadFocus) $("#prefs-open").focus();
+  return true;
+}
+
+function bootPrefs(): void {
+  $("#prefs-open").addEventListener("click", () => {
+    if (prefs.open) closePrefs();
+    else openPrefs();
+  });
+  $("#prefs-close").addEventListener("click", () => void closePrefs());
+  $("#prefs-save").addEventListener("click", () => void savePrefs());
+  const text = prefsText();
+  text.addEventListener("input", () => renderPrefs());
+  text.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void savePrefs();
+    }
+  });
+  $("#prefs-notices").addEventListener("click", (e) => {
+    if ((e.target as HTMLElement).closest("[data-prefs-action=name]")) $("#naming-input")?.focus();
+  });
+  // Leaving or reloading the page with unsaved preferences asks first.
+  window.addEventListener("beforeunload", (e) => {
+    if (prefsDirty()) e.preventDefault();
+  });
 }
 
 // ----------------------------------------------------------------- cards
@@ -1018,6 +1238,7 @@ function idNum(id: string): number {
 function render(): void {
   renderHeader();
   renderNaming();
+  renderPrefs();
   const active = document.activeElement;
   renderSections();
   applyFocus(active);
@@ -1355,8 +1576,8 @@ function onKeyDown(e: KeyboardEvent): void {
     }
     return;
   }
-  // A focused button or link inside a card answers Enter and Space itself.
-  if ((e.key === "Enter" || e.key === " ") && (e.target as Element).closest?.("main .card button, main .card a")) {
+  // A focused button or link answers Enter and Space itself.
+  if ((e.key === "Enter" || e.key === " ") && (e.target as Element).closest?.("button, a")) {
     return;
   }
   const b = batchById(state.focusedCard);
@@ -1433,8 +1654,13 @@ function onKeyDown(e: KeyboardEvent): void {
     case "?":
       legend.hidden = !legend.hidden;
       break;
+    case "p":
+      if (prefs.open) closePrefs();
+      else openPrefs();
+      break;
     case "Escape":
       if (!legend.hidden) legend.hidden = true;
+      else if (prefs.open) closePrefs();
       else handled = false;
       break;
     default:
@@ -1464,6 +1690,7 @@ function boot(): void {
     if ((e.target as HTMLElement).closest("button.instance-name")) startRename();
   });
   $("#done").addEventListener("click", () => void markDone());
+  bootPrefs();
   $("#undo-session").addEventListener("click", () => void undoSession());
   $("#help").addEventListener("click", () => {
     const l = $("#legend");
@@ -1486,6 +1713,9 @@ function boot(): void {
       void loadHeaderState().then(() => {
         renderHeader();
         renderNaming();
+        renderPrefs();
+        // Named or connected since the panel opened: load what could not be loaded then.
+        if (prefs.open && !prefs.loaded) void loadPrefs();
       });
     }
   });

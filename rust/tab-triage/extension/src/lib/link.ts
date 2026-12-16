@@ -1,4 +1,5 @@
 // Pure parts of the daemon link: frame classification and reconnect backoff.
+import { RpcError, type ErrorCode } from "./types";
 
 export const BACKOFF_MIN_MS = 1_000;
 export const BACKOFF_MAX_MS = 30_000;
@@ -51,4 +52,22 @@ export function parseFrame(text: string): Frame {
     }
   }
   return { kind: "invalid", why: "neither an event, a request nor a response" };
+}
+
+const ERROR_CODES: readonly ErrorCode[] = [
+  "unknown_method",
+  "invalid_params",
+  "not_found",
+  "not_loaded",
+  "stale",
+  "not_pending",
+  "unsupported",
+  "extension_disconnected",
+  "internal",
+];
+
+/** The daemon's error answer to one of the extension's requests, keeping its code when it is a known one. */
+export function daemonError(code: string, message: string): RpcError {
+  const known = (ERROR_CODES as readonly string[]).includes(code) ? (code as ErrorCode) : "internal";
+  return new RpcError(known, message || code);
 }

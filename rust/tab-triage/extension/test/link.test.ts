@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { BACKOFF_MAX_MS, BACKOFF_MIN_MS, linkUrl, nextBackoff, parseFrame } from "../src/lib/link";
+import { BACKOFF_MAX_MS, BACKOFF_MIN_MS, daemonError, linkUrl, nextBackoff, parseFrame } from "../src/lib/link";
 
 test("backoff doubles from 1 s to a 30 s cap", () => {
   const seen = [BACKOFF_MIN_MS];
@@ -50,4 +50,11 @@ describe("parseFrame", () => {
       expect(parseFrame(text).kind).toBe("invalid");
     }
   });
+});
+
+test("daemonError keeps known codes and the message", () => {
+  const e = daemonError("invalid_params", "content is over 65536 bytes");
+  expect([e.code, e.message]).toEqual(["invalid_params", "content is over 65536 bytes"]);
+  expect(daemonError("disk_on_fire", "").code).toBe("internal");
+  expect(daemonError("disk_on_fire", "").message).toBe("disk_on_fire");
 });

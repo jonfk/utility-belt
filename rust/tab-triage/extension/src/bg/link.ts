@@ -2,7 +2,7 @@
 // request relay, and reconnecting while no daemon is listening.
 import { constantTimeEqual, daemonProof, extensionProof, importSecret, isNonce, randomNonce } from "../lib/auth";
 import { detectBrowser } from "../lib/browser";
-import { BACKOFF_MIN_MS, linkUrl, nextBackoff, parseFrame } from "../lib/link";
+import { BACKOFF_MIN_MS, daemonError, linkUrl, nextBackoff, parseFrame } from "../lib/link";
 import { parsePairing, type Pairing } from "../lib/pairing";
 import type { ConnectionState, ErrorCode } from "../lib/types";
 import { RpcError } from "../lib/types";
@@ -20,7 +20,7 @@ import { findReviewTab } from "./tabs";
 
 /** The daemon closes a handshake that takes longer; so does the extension. */
 const HANDSHAKE_TIMEOUT_MS = 10_000;
-/** How long a request to the daemon (`name.check`) may take. */
+/** How long a request to the daemon (`name.check`, `prefs.*`) may take. */
 const REQUEST_TIMEOUT_MS = 2_000;
 
 type Dispatch = (method: string, params: unknown) => Promise<unknown>;
@@ -100,15 +100,22 @@ export function sendEvent(msg: Record<string, unknown>): void {
   if (link && (link.phase === "hello" || link.phase === "ready")) post(link, msg);
 }
 
-/** Sends a request to the daemon (string ids `x1`, `x2`, …). Rejects when not connected or after 2 s. */
+/**
+ * Sends a request to the daemon (string ids `x1`, `x2`, …). Rejects with an
+ * RpcError: the daemon's own code when it answers with an error,
+ * `extension_disconnected` when not connected or the link drops, `internal`
+ * after 2 s without an answer.
+ */
 export function request(method: string, params: Record<string, unknown>): Promise<unknown> {
   const l = link;
-  if (!l || l.phase !== "ready") return Promise.reject(new Error("not connected to the daemon"));
+  if (!l || l.phase !== "ready") {
+    return Promise.reject(new RpcError("extension_disconnected", "not connected to the tab-triage daemon"));
+  }
   const id = `x${nextRequestId++}`;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
-      reject(new Error(`the daemon did not answer ${method} in time`));
+      reject(new RpcError("internal", `the daemon did not answer ${method} in time`));
     }, REQUEST_TIMEOUT_MS);
     pending.set(id, { resolve, reject, timer });
     post(l, { id, method, params });
@@ -118,7 +125,7 @@ export function request(method: string, params: Record<string, unknown>): Promis
 function rejectPending(why: string): void {
   for (const [id, p] of pending) {
     clearTimeout(p.timer);
-    p.reject(new Error(why));
+    p.reject(new RpcError("extension_disconnected", why));
     pending.delete(id);
   }
 }
@@ -264,7 +271,7 @@ async function onMessage(l: Link, text: string): Promise<void> {
       pending.delete(frame.id);
       clearTimeout(p.timer);
       if (frame.kind === "response") p.resolve(frame.result);
-      else p.reject(new Error(frame.message || frame.code));
+      else p.reject(daemonError(frame.code, frame.message));
       return;
     }
     case "request":

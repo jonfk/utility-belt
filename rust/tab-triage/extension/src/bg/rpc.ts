@@ -18,6 +18,7 @@ import {
 import { bookmarkFolderIndex, mapBookmarkTree, type RawBookmarkNode } from "../lib/bookmarks";
 import { collapseBlankLines, isScriptableUrl, truncate } from "../lib/content";
 import { parseExpect, staleMessage, type Expect } from "../lib/expect";
+import { parsePrefsFile, parsePrefsSaved, prefsSetParams, type PrefsFile } from "../lib/prefs";
 import { slugify } from "../lib/slug";
 import { assembleSnapshot, tabUrl, type RawGroup } from "../lib/snapshot";
 import type { Actor, Batch, BatchInput, Item, Session, SessionRecord, Snapshot } from "../lib/types";
@@ -110,6 +111,11 @@ export async function dispatch(method: string, rawParams: unknown, actor: Actor)
         return await wait(p);
       case "review.open":
         return await openReview();
+      case "prefs.get":
+      case "prefs.set":
+        // Extension-internal: the review page's Preferences panel, relayed to the daemon.
+        if (actor !== "user") throw new RpcError("unknown_method", `${method} is only available to the review page`);
+        return method === "prefs.get" ? await prefsGet() : await prefsSet(p);
       default:
         throw new RpcError("unknown_method", `unknown method ${method}`);
     }
@@ -157,6 +163,30 @@ async function nameAvailable(name: string): Promise<boolean> {
     console.warn("tab-triage: name.check failed; accepting the name", e);
     return true;
   }
+}
+
+// -------------------------------------------------------------- preferences
+
+/**
+ * The profile's preferences file lives with the daemon; an unnamed profile has
+ * none. Checked here too so the page gets the same answer with no daemon.
+ */
+async function requireNamedAndConnected(): Promise<void> {
+  if (!(await serialize(getInstance)).name) {
+    throw new RpcError("invalid_params", "Name this profile first: preferences are kept per profile name.");
+  }
+  if (!isConnected()) throw new RpcError("extension_disconnected", "not connected to the tab-triage daemon");
+}
+
+async function prefsGet(): Promise<PrefsFile> {
+  await requireNamedAndConnected();
+  return parsePrefsFile(await request("prefs.get", {}));
+}
+
+async function prefsSet(p: Params): Promise<{ path: string }> {
+  const params = prefsSetParams(p.content);
+  await requireNamedAndConnected();
+  return parsePrefsSaved(await request("prefs.set", params));
 }
 
 // ----------------------------------------------------------------- snapshot
