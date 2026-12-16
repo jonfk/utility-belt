@@ -70,12 +70,20 @@ impl Drop for TempHome {
     }
 }
 
+/// A port no other test of this run uses. Taken from below the ephemeral
+/// ranges of macOS and Linux: a port the system hands out (`bind` to 0) can be
+/// reused as the source port of another test's outgoing connection before the
+/// daemon binds it, which made daemon starts fail now and then.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let offset = (std::process::id() as u16).wrapping_mul(31).wrapping_add(n);
+        let port = 20000 + offset % 10000;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn hex(s: &str) -> Vec<u8> {
