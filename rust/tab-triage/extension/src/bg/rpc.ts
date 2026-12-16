@@ -257,7 +257,7 @@ async function content(p: Params) {
     throw new RpcError("unsupported", `the browser does not allow reading ${url || "this page"}`);
   let loaded = false;
   if (tab.discarded || tab.status === "unloaded") {
-    if (!load) throw new RpcError("not_loaded", `tab ${tabId} is not loaded; pass load: true to load it`);
+    if (!load) throw new RpcError("not_loaded", `tab ${tabId} is not loaded`);
     const done = waitForComplete(tabId, 30_000);
     // Swallow until awaited below so an early rejection is not reported as unhandled.
     done.catch(() => undefined);
