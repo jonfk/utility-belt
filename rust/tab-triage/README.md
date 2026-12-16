@@ -90,8 +90,8 @@ Pending proposals expire when a new session starts, when the browser
 restarts, and after 24 hours, so a stale proposal never acts on a browser that
 has moved on. For the same reason `apply` and `propose` refuse to act on a tab
 that has navigated since the agent's last snapshot, or after a browser restart.
-`tab-triage sessions` and `tab-triage session show <id>` show past runs; add
-`--rows` for one line per tab.
+`tab-triage sessions` lists past runs and `tab-triage session show <id>` shows
+one; `session show --rows` adds a line for every tab.
 
 ## Preferences and memory
 

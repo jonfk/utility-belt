@@ -27,7 +27,7 @@ Triage the user's tab pile through `tab-triage`, a CLI that talks to an extensio
 These defaults decide which pile a tab lands in. The user's preference files and your memory take precedence.
 
 **Apply now**
-- Exact duplicates, listed under `Duplicates` in the snapshot: close all but one, keeping the copy that is in a group, otherwise the most recently active.
+- Duplicates, as the snapshot lists them under `Duplicates` (the same URL, or the same page and title at different anchors): close all but one, keeping the copy that is in a group, otherwise the most recently active.
 - Blank and new-tab pages.
 - An ungrouped tab that plainly belongs to an existing group (same repository, ticket, document set): add it to that group.
 

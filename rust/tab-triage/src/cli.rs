@@ -78,7 +78,7 @@ pub enum Command {
     Propose(SubmitArgs),
     /// List pending proposals.
     Proposals {
-        /// Session id (default: all sessions).
+        /// Session id (default: the current session).
         #[arg(long, value_name = "ID")]
         session: Option<String>,
     },
