@@ -213,6 +213,12 @@ pub fn uninstall(paths: &Paths) -> Result<String> {
             out.push_str(&format!("removed {}\n", p.display()));
         }
     }
+    // The snapshot cache lists the URL of every tab the agent last saw, and
+    // the daemon log sits beside it: neither should outlive the tool.
+    let state = paths.state_dir();
+    if remove_entry(&state)? {
+        out.push_str(&format!("removed {}\n", state.display()));
+    }
     if out.is_empty() {
         out.push_str("nothing to remove\n");
     }
@@ -320,6 +326,12 @@ mod tests {
         assert_eq!((second.port, second.secret), (40002, first.secret));
 
         fs::write(&legacy, "{}").unwrap();
+        fs::create_dir_all(paths.snapshots_dir()).unwrap();
+        fs::write(paths.snapshots_dir().join("abc.json"), "{}").unwrap();
+        fs::write(paths.daemon_log(), "log\n").unwrap();
+        let prefs = paths.global_agents();
+        fs::create_dir_all(prefs.parent().unwrap()).unwrap();
+        fs::write(&prefs, "keep me\n").unwrap();
         let out = uninstall(&paths).unwrap();
         assert!(
             out.contains("removed legacy native messaging host manifest"),
@@ -328,6 +340,12 @@ mod tests {
         assert!(!legacy.exists());
         assert!(!paths.extension_dir().exists());
         assert!(!h.0.join(".agents/skills/tab-triage").exists());
+        assert!(!paths.state_dir().exists());
+        assert!(
+            out.contains(&format!("removed {}", paths.state_dir().display())),
+            "{out}"
+        );
+        assert!(prefs.is_file(), "preference files are the user's and stay");
         assert_eq!(uninstall(&paths).unwrap(), "nothing to remove\n");
     }
 }

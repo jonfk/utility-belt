@@ -65,8 +65,11 @@ The first command after a while starts the daemon and can then wait up to 30
 seconds: a sleeping extension only looks for the daemon that often.
 
 To upgrade, run both install commands again; the extension reloads itself.
-`tab-triage uninstall` removes everything `setup` wrote except your
-preference files.
+`tab-triage uninstall` stops the daemon and removes the extension folder, the
+installed skill and the tool's state folder (`~/.local/state/tab-triage`: the
+record of what the last snapshots showed, and the daemon log). Your preference
+files in `~/.config/tab-triage` stay. Remove the extension itself on your
+browser's extensions page; that also deletes the sessions it stored.
 
 ## Use
 

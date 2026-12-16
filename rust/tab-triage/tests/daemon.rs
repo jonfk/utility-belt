@@ -1170,4 +1170,7 @@ fn setup_keeps_the_secret_and_removes_legacy_manifests() {
     assert!(daemon.wait_exit(Duration::from_secs(5)).success());
     assert!(!legacy.exists());
     assert!(!home.pairing().exists());
+    // The state folder (snapshot cache, log, socket) goes too, and the
+    // stopping daemon does not write it back.
+    assert!(!home.0.join(".local/state/tab-triage").exists());
 }

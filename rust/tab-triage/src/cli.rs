@@ -128,7 +128,8 @@ pub enum Command {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
         port: Option<u16>,
     },
-    /// Stop the daemon and remove the extension files and installed skills.
+    /// Stop the daemon and remove the extension files, the installed skills
+    /// and the tool's state (snapshot cache, daemon log). Preference files stay.
     Uninstall,
     /// Run, inspect or stop the daemon the extensions connect to.
     Daemon {
