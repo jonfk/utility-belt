@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vite-plus/test";
-import { folderPaths, mapBookmarkTree, planFolderPath, type RawBookmarkNode } from "../src/lib/bookmarks";
+import {
+  bookmarkFolderIndex,
+  folderPaths,
+  mapBookmarkTree,
+  planFolderPath,
+  type RawBookmarkNode,
+} from "../src/lib/bookmarks";
 
 const roots: RawBookmarkNode[] = [
   {
@@ -122,5 +128,30 @@ describe("mapBookmarkTree", () => {
     const bar = tree[0] as { urlCount: number; children: unknown[] };
     expect(bar.urlCount).toBe(1);
     expect(bar.children).toHaveLength(1);
+  });
+});
+
+describe("bookmarkFolderIndex", () => {
+  test("maps each URL to the folders that hold it", () => {
+    const index = bookmarkFolderIndex(roots);
+    expect(index.get("https://news.example")).toEqual(["Bookmarks bar"]);
+    expect(index.get("https://docs.example")).toEqual(["Bookmarks bar/Work"]);
+    expect(index.get("https://a")).toEqual(["Other bookmarks/JIRA"]);
+    expect(index.get("https://nowhere")).toBeUndefined();
+  });
+  test("ignores fragments, lists a folder once, keeps tree order", () => {
+    const index = bookmarkFolderIndex([
+      {
+        id: "1",
+        title: "Bar",
+        children: [
+          { id: "2", title: "One", url: "https://x.example/page#top" },
+          { id: "3", title: "Two", url: "https://x.example/page#end" },
+          { id: "4", title: "Sub", children: [{ id: "5", title: "Three", url: "https://x.example/page" }] },
+        ],
+      },
+    ]);
+    expect(index.get("https://x.example/page")).toEqual(["Bar", "Bar/Sub"]);
+    expect(index.size).toBe(1);
   });
 });

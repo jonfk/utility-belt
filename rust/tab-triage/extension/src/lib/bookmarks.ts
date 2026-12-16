@@ -1,5 +1,6 @@
 // Bookmark tree shaping and folder-path resolution, over plain tree nodes.
 import type { BookmarkFolderNode, BookmarkNode } from "./types";
+import { normalizeUrl } from "./url";
 
 /** The subset of chrome.bookmarks.BookmarkTreeNode this module reads. */
 export interface RawBookmarkNode {
@@ -130,6 +131,29 @@ export function mapBookmarkTree(roots: readonly RawBookmarkNode[], foldersOnly: 
     if (mapped) out.push(mapped);
   }
   return out;
+}
+
+/**
+ * Where each URL is bookmarked: fragment-less URL → paths of the folders that
+ * hold it, in tree order, each folder once. Built from the tree roots (the
+ * children of getTree()[0]).
+ */
+export function bookmarkFolderIndex(roots: readonly RawBookmarkNode[]): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  const walk = (folder: RawBookmarkNode, path: string) => {
+    for (const child of folder.children ?? []) {
+      if (child.url === undefined) {
+        walk(child, `${path}/${child.title}`);
+      } else if (child.url) {
+        const key = normalizeUrl(child.url);
+        const paths = index.get(key);
+        if (!paths) index.set(key, [path]);
+        else if (!paths.includes(path)) paths.push(path);
+      }
+    }
+  };
+  for (const root of roots) if (root.url === undefined) walk(root, root.title);
+  return index;
 }
 
 /** Every folder path in a mapped tree, depth-first. */

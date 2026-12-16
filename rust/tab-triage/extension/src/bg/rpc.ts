@@ -15,7 +15,7 @@ import {
   undoOrder,
   withdrawBatch,
 } from "../lib/batches";
-import { mapBookmarkTree, type RawBookmarkNode } from "../lib/bookmarks";
+import { bookmarkFolderIndex, mapBookmarkTree, type RawBookmarkNode } from "../lib/bookmarks";
 import { collapseBlankLines, isScriptableUrl, truncate } from "../lib/content";
 import { parseExpect, staleMessage, type Expect } from "../lib/expect";
 import { slugify } from "../lib/slug";
@@ -172,13 +172,14 @@ async function readCurrentSummary() {
 }
 
 async function snapshot(): Promise<Snapshot> {
-  const [windows, tabs, groups, ledger, session, browserRun] = await Promise.all([
+  const [windows, tabs, groups, ledger, session, browserRun, tree] = await Promise.all([
     chrome.windows.getAll({}),
     chrome.tabs.query({}),
     groupsSupported() ? chrome.tabGroups.query({}).catch(() => [] as chrome.tabGroups.TabGroup[]) : Promise.resolve([]),
     getLedger(),
     readCurrentSummary(),
     bootId(),
+    chrome.bookmarks.getTree().catch(() => [] as chrome.bookmarks.BookmarkTreeNode[]),
   ]);
   // The extension's own pages (the review page) are not tabs to triage.
   const own = chrome.runtime.getURL("");
@@ -192,6 +193,7 @@ async function snapshot(): Promise<Snapshot> {
     tabs: triageable,
     ledger,
     history,
+    bookmarks: bookmarkFolderIndex((tree[0]?.children ?? []) as RawBookmarkNode[]),
     session,
   });
 }

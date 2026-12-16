@@ -55,8 +55,15 @@ describe("assembleSnapshot", () => {
       ],
       ledger,
       history,
+      bookmarks: new Map([["https://a.com/", ["Other bookmarks/Reference", "Bookmarks bar"]]]),
       session: null,
     });
+    // Both a.com tabs match (the fragment is ignored); b.com is not bookmarked.
+    expect(snap.tabs.map((t) => [t.id, t.bookmarkedIn])).toEqual([
+      [1, ["Other bookmarks/Reference", "Bookmarks bar"]],
+      [2, []],
+      [3, ["Other bookmarks/Reference", "Bookmarks bar"]],
+    ]);
     expect(snap.capturedAt).toBe(999);
     expect(snap.browserRun).toBe("run-1");
     expect(snap.tabs.map((t) => t.id)).toEqual([1, 2, 3]);
@@ -88,6 +95,7 @@ describe("assembleSnapshot", () => {
       activations: 3,
       firstVisit: 100,
       visitCount: 9,
+      bookmarkedIn: ["Other bookmarks/Reference", "Bookmarks bar"],
     });
     expect(snap.tabs[1]).toMatchObject({
       createdAt: 200,
@@ -107,6 +115,7 @@ describe("assembleSnapshot", () => {
       tabs: [raw(1, "", { pendingUrl: "https://p.com/" })],
       ledger: {},
       history: new Map(),
+      bookmarks: new Map(),
       session: null,
     });
     expect(snap.tabs[0]!.url).toBe("https://p.com/");

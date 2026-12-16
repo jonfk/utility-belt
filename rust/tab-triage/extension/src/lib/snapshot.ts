@@ -1,5 +1,5 @@
 // Snapshot assembly and ledger maintenance from plain inputs.
-import { duplicateSets } from "./url";
+import { duplicateSets, normalizeUrl } from "./url";
 import type { Color, GroupInfo, Ledger, LedgerEntry, SessionSummary, Snapshot, Tab, WindowInfo } from "./types";
 
 /** The subset of chrome.tabs.Tab the snapshot reads. */
@@ -46,7 +46,12 @@ export function tabUrl(tab: RawTab): string {
   return tab.url || tab.pendingUrl || "";
 }
 
-export function buildTab(raw: RawTab, ledger: LedgerEntry | undefined, history: HistoryInfo | undefined): Tab {
+export function buildTab(
+  raw: RawTab,
+  ledger: LedgerEntry | undefined,
+  history: HistoryInfo | undefined,
+  bookmarkedIn: readonly string[] = [],
+): Tab {
   let createdAt: number | null = null;
   let createdAtSource: Tab["createdAtSource"] = null;
   if (ledger?.createdAt != null) {
@@ -80,6 +85,7 @@ export function buildTab(raw: RawTab, ledger: LedgerEntry | undefined, history: 
     activations: ledger?.activations ?? 0,
     firstVisit: history?.firstVisit ?? null,
     visitCount: history?.visitCount ?? null,
+    bookmarkedIn: [...bookmarkedIn],
   };
 }
 
@@ -91,6 +97,8 @@ export interface SnapshotInputs {
   tabs: readonly RawTab[];
   ledger: Ledger;
   history: ReadonlyMap<string, HistoryInfo>;
+  /** From `bookmarkFolderIndex`: fragment-less URL → folder paths. */
+  bookmarks: ReadonlyMap<string, readonly string[]>;
   session: SessionSummary | null;
 }
 
@@ -99,7 +107,9 @@ export function assembleSnapshot(inp: SnapshotInputs): Snapshot {
     .filter((t) => t.id !== undefined)
     .slice()
     .sort((a, b) => a.windowId - b.windowId || a.index - b.index)
-    .map((t) => buildTab(t, inp.ledger[String(t.id)], inp.history.get(tabUrl(t))));
+    .map((t) =>
+      buildTab(t, inp.ledger[String(t.id)], inp.history.get(tabUrl(t)), inp.bookmarks.get(normalizeUrl(tabUrl(t)))),
+    );
   const perWindow = new Map<number, number>();
   const perGroup = new Map<number, number>();
   for (const t of tabs) {

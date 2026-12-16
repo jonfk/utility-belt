@@ -50,11 +50,13 @@ Several related tabs with no group are work in progress that deserves a group. E
 
 A page the user returns to (high `visits`, a dashboard, runbook or reference) is a bookmark candidate: bookmark it, and close it too unless it is in active use. `tab-triage bookmarks` shows the existing folders; reuse one that fits before naming a new one.
 
+A tab whose line says `bookmarked in "<folder>"` is already saved there. It needs no second bookmark, and closing it loses little: propose the close and name the folder in the batch's reason.
+
 Where the user's preferences name a page archive or history search, a closed tab's content stays findable, which lowers the cost of a close.
 
 ## Evidence
 
-- **Snapshot fields.** `opened` and `active` ages, `from` (the page the tab was opened from), `visits`, and flags. A `~` marks an age estimated from browser history.
+- **Snapshot fields.** `opened` and `active` ages, `from` (the page the tab was opened from), `visits`, `bookmarked in` (the bookmark folders that already hold the tab's URL), and flags. A `~` marks an age estimated from browser history.
 - **Page text.** `tab-triage content <tab>` returns the tab's readable text. For a tab the browser has unloaded it fails unless you pass `--load`, which loads the page in the user's browser: it sends requests with the user's cookies, uses memory, leaves the tab loaded, and on some sites marks items as read. Weigh that per tab.
 - **Outside the browser.** Any other tool you have is fair game for reading state: `gh` for a pull request, an issue tracker, a web fetch of a public URL. Changes outside the browser are a separate matter that needs the user's word.
 

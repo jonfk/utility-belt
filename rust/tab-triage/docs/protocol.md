@@ -253,7 +253,8 @@ pages (the review page) are left out.
   "createdAt": 1796000000000, "createdAtSource": "ledger",
   "openedFromUrl": "https://…", "openedFromTitle": "…",
   "activations": 3,
-  "firstVisit": 1795000000000, "visitCount": 5
+  "firstVisit": 1795000000000, "visitCount": 5,
+  "bookmarkedIn": ["Other Bookmarks/JIRA"]
 }
 ```
 
@@ -265,6 +266,9 @@ pages (the review page) are left out.
 - `openedFromUrl`/`openedFromTitle` are recorded at creation from the opener
   tab, so they survive the opener closing.
 - `activations` counts how often the tab became active since the ledger began.
+- `bookmarkedIn` lists the paths of the bookmark folders that already hold the
+  tab's URL, in tree order; empty when it is not bookmarked. URLs are compared
+  with the `#fragment` dropped, as for `duplicates`.
 
 ### `bookmarks` `{foldersOnly?: boolean}` → BookmarkNode[]
 

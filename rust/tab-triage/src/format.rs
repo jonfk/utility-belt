@@ -368,11 +368,18 @@ pub fn snapshot(
     out.push_str("## Summary\n");
     let _ = writeln!(
         out,
-        "{}, {}, {}, {}",
+        "{}, {}, {}, {}, {} already bookmarked",
         plural(snap.windows.len(), "window"),
         plural(snap.tabs.len(), "tab"),
         plural(snap.groups.len(), "group"),
-        plural(snap.duplicates.len(), "duplicate set")
+        plural(snap.duplicates.len(), "duplicate set"),
+        plural(
+            snap.tabs
+                .iter()
+                .filter(|t| !t.bookmarked_in.is_empty())
+                .count(),
+            "tab"
+        )
     );
 
     let by_id: HashMap<i64, &Tab> = snap.tabs.iter().map(|t| (t.id, t)).collect();
@@ -498,6 +505,14 @@ fn tab_line(t: &Tab, now: f64) -> String {
     }
     if let Some(v) = t.visit_count {
         fields.push(format!("visits {v}"));
+    }
+    if !t.bookmarked_in.is_empty() {
+        let folders: Vec<String> = t
+            .bookmarked_in
+            .iter()
+            .map(|f| format!("\"{}\"", truncate(f, 60)))
+            .collect();
+        fields.push(format!("bookmarked in {}", folders.join(", ")));
     }
     let flags: Vec<&str> = [
         (t.pinned, "pinned"),

@@ -144,6 +144,8 @@ export interface Tab {
   activations: number;
   firstVisit: number | null;
   visitCount: number | null;
+  /** Paths of the bookmark folders that already hold this tab's URL (fragment ignored). */
+  bookmarkedIn: string[];
   favIconUrl?: string | null;
 }
 

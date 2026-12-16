@@ -60,6 +60,8 @@ pub struct Tab {
     pub opened_from_url: Option<String>,
     pub opened_from_title: Option<String>,
     pub visit_count: Option<u64>,
+    /// Paths of the bookmark folders that already hold this tab's URL.
+    pub bookmarked_in: Vec<String>,
 }
 
 impl Default for Tab {
@@ -82,6 +84,7 @@ impl Default for Tab {
             opened_from_url: None,
             opened_from_title: None,
             visit_count: None,
+            bookmarked_in: Vec::new(),
         }
     }
 }

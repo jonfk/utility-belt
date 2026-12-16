@@ -7,13 +7,13 @@ Keep JIRA tabs.
 ## Session
 s3 "Morning triage", started 2h ago: 2 pending, 4 applied
 ## Summary
-2 windows, 4 tabs, 1 group, 1 duplicate set
+2 windows, 4 tabs, 1 group, 1 duplicate set, 1 tab already bookmarked
 ## Duplicates
 [102 103] https://example.com/a#x
 ## Tabs
 window 1 (focused, 3 tabs)
   group 12 "Terraform" blue, collapsed
-    101 | Terraform docs | https://developer.hashicorp.com/terraform | opened ~34d ago | active 12d ago | from "Google Search" | visits 5 | pinned,discarded
+    101 | Terraform docs | https://developer.hashicorp.com/terraform | opened ~34d ago | active 12d ago | from "Google Search" | visits 5 | bookmarked in "Other Bookmarks/Infra", "Bookmarks Bar" | pinned,discarded
     102 | A very long title that keeps going and going past the eighty character limit of… | https://example.com/a#x | opened 3h ago | active 5m ago | active
   ungrouped
     103 | Example | https://example.com/a
