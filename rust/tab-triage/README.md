@@ -76,8 +76,8 @@ Ask your agent to triage your tabs; the skill takes it from there. A run:
 2. It applies the obvious changes and proposes the rest, in batches that each
    carry a reason.
 3. You review on the extension's page (toolbar button, or `tab-triage review`):
-   untick tabs, switch a close to bookmark-and-close, edit a group name or
-   bookmark folder, leave a note, then accept or reject. Accepting executes
+   untick tabs, switch a batch between close, bookmark and group, edit a
+   group name or bookmark folder, leave a note, then accept or reject. Accepting executes
    in the browser at once. Everything the agent applied on its own is listed
    there too, with undo.
 4. Or tell the agent which proposals to accept; it resolves them for you, and
@@ -86,8 +86,9 @@ Ask your agent to triage your tabs; the skill takes it from there. A run:
 Pending proposals expire when a new session starts, when the browser
 restarts, and after 24 hours, so a stale proposal never acts on a browser that
 has moved on. For the same reason `apply` and `propose` refuse to act on a tab
-that has navigated since the agent's last snapshot, or after a browser restart. `tab-triage sessions` and `tab-triage session show
-<id>` show past runs.
+that has navigated since the agent's last snapshot, or after a browser restart.
+`tab-triage sessions` and `tab-triage session show <id>` show past runs; add
+`--rows` for one line per tab.
 
 ## Preferences and memory
 
@@ -98,6 +99,11 @@ Plain files, printed at the top of every snapshot:
 | `~/.config/tab-triage/AGENTS.md` | you | preferences for every instance |
 | `~/.config/tab-triage/<instance>/AGENTS.md` | you | preferences for one browser profile |
 | `~/.config/tab-triage/<instance>/MEMORY.md` | the agent | short notes on preferences it learned |
+
+The review page's Preferences panel edits the profile's `AGENTS.md`. The
+daemon writes the file, so the panel saves while the daemon is running: during
+an agent's run, or after any `tab-triage` command. The agent writes to that
+file only a line you approved.
 
 ## Development
 

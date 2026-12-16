@@ -20,7 +20,7 @@ Triage the user's tab pile through `tab-triage`, a CLI that talks to an extensio
 4. **Apply** the first pile, batch by batch.
 5. **Propose** the second pile, batch by batch.
 6. **Hand over.** Tell the user what you applied (counts per kind of action) and how many proposals wait, run `tab-triage review` to open the review page, then `tab-triage wait`. The user either decides on the page, or tells you in conversation what to accept and reject, which you carry out with `tab-triage resolve`. `wait` ending with `reason: timeout` means the user has not finished: the proposals are still undecided. Where your harness can run a command in the background and wake you when it exits, run `wait` that way with a long `--timeout`; otherwise end your turn and read the outcome when the user says they are done.
-7. **Close the loop** once nothing is pending. Read the outcome with `tab-triage session show`. Treat each note the user left as an instruction: re-propose differently, apply what they asked, or drop it. Update memory if a decision revealed a standing preference. Report what was closed, bookmarked and grouped, and what remains open and why.
+7. **Close the loop** once nothing is pending. The output of `wait` is the outcome: every batch with its status, the user's note, and the tabs they left out. Treat each note as an instruction: re-propose differently, apply what they asked, or drop it. A note that asks for work beyond tab operations (a summary, research) gets a one-line scope check with the user before the work starts. Update memory if a decision revealed a standing preference. Report what was closed, bookmarked and grouped, and what remains open and why.
 
 ## Steering
 
@@ -57,7 +57,7 @@ Where the user's preferences name a page archive or history search, a closed tab
 ## Evidence
 
 - **Snapshot fields.** `opened` and `active` ages, `from` (the page the tab was opened from), `visits`, `bookmarked in` (the bookmark folders that already hold the tab's URL), and flags. A `~` marks an age estimated from browser history.
-- **Page text.** `tab-triage content <tab>` returns the tab's readable text. For a tab the browser has unloaded it fails unless you pass `--load`, which loads the page in the user's browser: it sends requests with the user's cookies, uses memory, leaves the tab loaded, and on some sites marks items as read. Weigh that per tab.
+- **Page text.** `tab-triage content <tab>` returns the tab's readable text. For a tab flagged `unloaded` it fails unless you pass `--load`, which loads the page in the user's browser: it sends requests with the user's cookies, uses memory, leaves the tab loaded, and on some sites marks items as read. Weigh that per tab.
 - **Outside the browser.** Any other tool you have is fair game for reading state: `gh` for a pull request, an issue tracker, a web fetch of a public URL. Changes outside the browser are a separate matter that needs the user's word.
 
 ## Batches
@@ -66,7 +66,8 @@ A batch is what the user accepts or rejects at a glance, so give each one a sing
 
 - State the evidence in the rationale: "PR #412 merged Dec 2; 6 tabs from its review" tells the user why, where "close 6 GitHub tabs" repeats the action.
 - Split a batch whose tabs differ in how sure you are.
-- On the review page the user can untick tabs, switch a close to bookmark-and-close, edit the group name or bookmark folder, and leave a note.
+- Many batches go in one call: `--file` takes a JSON array, and `tab-triage propose --help` shows its shape.
+- On the review page the user can untick tabs, switch a batch between close, bookmark and group, edit the group name or bookmark folder, and leave a note.
 - `undo` restores a closed tab at its old place and group from its URL. Scroll position, typed text and back-history are gone, so a tab that may hold unsaved input (an editor, a half-filled form, a draft) belongs in a proposal that says so.
 
 ## Resolving for the user
@@ -79,7 +80,7 @@ A batch is what the user accepts or rejects at a glance, so give each one a sing
 
 The snapshot prints the path of `MEMORY.md` for this instance. It is yours to edit, and it is read at the start of every future run, so keep it short. Only what the user decided counts as evidence: a batch they accepted, rejected or edited, or a note they wrote. A proposal that is `expired`, `withdrawn` or still `pending` records no opinion. A line earns its place when a decision or note shows a preference certain to apply again, for example "Grafana dashboards: keep open". One line per preference. Merge and rewrite instead of appending, and delete a line the user has since contradicted. What happened in this session stays in the session.
 
-The `AGENTS.md` files shown in the snapshot belong to the user. Suggest a line to them; they edit it.
+The `AGENTS.md` files shown in the snapshot belong to the user. When a decision of theirs reads as a standing rule, show them the exact line and write it to the instance's file once they say yes. They can also edit that file themselves under Preferences on the review page.
 
 ## When a command fails
 
