@@ -10,7 +10,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -43,6 +43,8 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(10);
 /// How long a WebSocket thread waits for incoming data before checking its queue.
 const POLL: Duration = Duration::from_millis(20);
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+/// Largest instance preferences file `prefs.set` writes, in bytes.
+pub const MAX_PREFS: usize = 64 * 1024;
 
 pub fn idle_from(var: Option<&str>) -> Duration {
     match var.map(str::trim).filter(|v| !v.is_empty()) {
@@ -104,7 +106,8 @@ struct Entry {
 struct Shared {
     port: u16,
     key: [u8; 32],
-    extension_dir: PathBuf,
+    /// Where the extension files and the per-instance context files live.
+    paths: Paths,
     started: Instant,
     idle: Duration,
     /// Connected instances that said `hello`, by instance id.
@@ -117,11 +120,11 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(port: u16, key: [u8; 32], extension_dir: PathBuf, idle: Duration) -> Self {
+    fn new(port: u16, key: [u8; 32], paths: Paths, idle: Duration) -> Self {
         Self {
             port,
             key,
-            extension_dir,
+            paths,
             started: Instant::now(),
             idle,
             instances: Mutex::new(HashMap::new()),
@@ -200,6 +203,15 @@ impl Shared {
         let mut map = self.instances.lock().unwrap();
         if map.get(instance_id).is_some_and(|e| e.conn.id == conn_id) {
             map.remove(instance_id);
+        }
+    }
+
+    /// The name key of `instance_id` while connection `conn_id` serves it:
+    /// `Ok(None)` when it has no usable name, `Err` when it is not registered.
+    fn key_of(&self, instance_id: &str, conn_id: u64) -> Result<Option<String>, ()> {
+        match self.instances.lock().unwrap().get(instance_id) {
+            Some(e) if e.conn.id == conn_id => Ok(e.info.key()),
+            _ => Err(()),
         }
     }
 
@@ -298,7 +310,7 @@ pub fn run(paths: &Paths) -> Result<()> {
     let shared = Arc::new(Shared::new(
         pairing.port,
         pairing.secret,
-        paths.extension_dir(),
+        paths.clone(),
         idle,
     ));
     log!(
@@ -769,7 +781,7 @@ impl Link {
                         info.browser,
                         info.extension_version
                     );
-                    let disk = disk_version(&shared.extension_dir);
+                    let disk = disk_version(&shared.paths.extension_dir());
                     let reply = welcome(disk.as_deref(), info.extension_version.as_deref());
                     shared.register(&self.conn, info);
                     self.instance_id = Some(id);
@@ -821,7 +833,10 @@ impl Link {
         method: &str,
         params: Option<&Value>,
     ) -> Value {
+        // The user is at the review page: that counts as activity.
+        shared.touch();
         match method {
+            "prefs.get" | "prefs.set" => self.prefs(shared, id, method, params),
             "name.check" => {
                 let Some(name) = params.and_then(|p| p.get("name")).and_then(Value::as_str) else {
                     return error_response(id, "invalid_params", "name.check needs a name");
@@ -833,6 +848,87 @@ impl Link {
             other => error_response(id, "unknown_method", &format!("unknown method {other}")),
         }
     }
+
+    /// `prefs.get` / `prefs.set`: this connection's own instance preferences
+    /// file, the one the CLI's snapshot prints. No path comes from the caller.
+    fn prefs(&self, shared: &Shared, id: &Value, method: &str, params: Option<&Value>) -> Value {
+        let key = match &self.instance_id {
+            Some(inst) => shared.key_of(inst, self.conn.id),
+            None => Err(()),
+        };
+        let key = match key {
+            Ok(Some(key)) => key,
+            Ok(None) => {
+                return error_response(
+                    id,
+                    "invalid_params",
+                    "this profile has no name yet, so it has no preferences file; name the profile first",
+                );
+            }
+            Err(()) => {
+                return error_response(
+                    id,
+                    "invalid_params",
+                    &format!("{method} needs a hello from the instance first"),
+                );
+            }
+        };
+        let path = shared.paths.instance_agents(&key);
+        let shown = shared.paths.tilde(&path);
+        if method == "prefs.get" {
+            return match std::fs::read_to_string(&path) {
+                Ok(text) => json!({"id": id, "result": {"path": shown, "content": text}}),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    json!({"id": id, "result": {"path": shown, "content": null}})
+                }
+                Err(e) => error_response(id, "internal", &format!("reading {shown}: {e}")),
+            };
+        }
+        let Some(content) = params
+            .and_then(|p| p.get("content"))
+            .and_then(Value::as_str)
+        else {
+            return error_response(id, "invalid_params", "prefs.set needs a content string");
+        };
+        if content.len() > MAX_PREFS {
+            let msg = format!(
+                "preferences are {} bytes; the limit is {MAX_PREFS}",
+                content.len()
+            );
+            return error_response(id, "invalid_params", &msg);
+        }
+        match write_atomic(&path, content.as_bytes()) {
+            Ok(()) => {
+                log!("instance {key}: wrote {shown}");
+                json!({"id": id, "result": {"path": shown}})
+            }
+            Err(e) => error_response(id, "internal", &format!("writing {shown}: {e:#}")),
+        }
+    }
+}
+
+/// Write `path` through a temporary file in the same directory and a rename,
+/// so a reader never sees half a file. Creates the directory.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = path.parent().context("no parent directory")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let name = path.file_name().context("no file name")?.to_string_lossy();
+    let tmp = dir.join(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let written = (|| -> io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(Into::into)
 }
 
 fn welcome(disk_version: Option<&str>, extension_version: Option<&str>) -> Value {
@@ -853,6 +949,8 @@ fn disk_version(extension_dir: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     const SECRET: [u8; 32] = [9; 32];
@@ -861,7 +959,9 @@ mod tests {
         Shared::new(
             1,
             SECRET,
-            PathBuf::from("/nonexistent"),
+            Paths {
+                home: PathBuf::from("/nonexistent"),
+            },
             Duration::from_secs(60),
         )
     }
@@ -1092,6 +1192,23 @@ mod tests {
         let v = cli.join().unwrap();
         assert_eq!(v["error"]["code"], "extension_disconnected");
         assert_eq!(v["id"], 43);
+    }
+
+    #[test]
+    fn extension_requests_count_as_activity() {
+        let s = shared();
+        let (mut l, _rx) = connect(&s, "id-x", None);
+        *s.last_activity.lock().unwrap() = Instant::now()
+            .checked_sub(Duration::from_secs(120))
+            .unwrap();
+        assert!(s.idle_expired());
+        // An unnamed instance has no preferences file, but asking is activity.
+        let v = reply(l.on_text(
+            &s,
+            &json!({"id": "x1", "method": "prefs.get", "params": {}}).to_string(),
+        ));
+        assert_eq!(v["error"]["code"], "invalid_params");
+        assert!(!s.idle_expired());
     }
 
     #[test]

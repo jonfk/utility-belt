@@ -887,6 +887,89 @@ fn instance_names_stay_unique() {
 }
 
 #[test]
+fn preferences_are_read_and_written_through_the_daemon() {
+    let home = TempHome::new();
+    let (port, key) = home.setup();
+    let _daemon = DaemonGuard::start(&home, 60);
+    let work = Ext::spawn(
+        connect(port, &key, WORK_ID, Some("work")),
+        standard(Arc::default()),
+    );
+    let dir = home.0.join(".config/tab-triage/work");
+    let shown = "~/.config/tab-triage/work/AGENTS.md";
+
+    // No file yet: content is null, and nothing is created by reading.
+    let v = work.ask(json!({"id": "x1", "method": "prefs.get", "params": {}}));
+    assert_eq!(
+        v,
+        json!({"id": "x1", "result": {"path": shown, "content": null}})
+    );
+    assert!(!dir.exists());
+
+    // set creates the directory and writes the file; get reads it back.
+    let text = "Keep JIRA tabs.\nNever close the dashboards.\n";
+    let v = work.ask(json!({"id": "x2", "method": "prefs.set", "params": {"content": text}}));
+    assert_eq!(v, json!({"id": "x2", "result": {"path": shown}}));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
+        text
+    );
+    let v = work.ask(json!({"id": "x3", "method": "prefs.get", "params": {}}));
+    assert_eq!(v["result"]["content"], text);
+    // Only the file itself is left: the temporary file was renamed into place.
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["AGENTS.md"]);
+
+    // The CLI's snapshot shows the same file.
+    let out = run_ok(&home.0, &["snapshot"]);
+    assert!(
+        out.contains(&format!("## Instance preferences: {shown}\n{text}")),
+        "{out}"
+    );
+
+    // Too large, or no content: refused, and the file is untouched.
+    let big = "x".repeat(65537);
+    let v = work.ask(json!({"id": "x4", "method": "prefs.set", "params": {"content": big}}));
+    assert_eq!(v["error"]["code"], "invalid_params", "{v}");
+    let v = work.ask(json!({"id": "x5", "method": "prefs.set", "params": {}}));
+    assert_eq!(v["error"]["code"], "invalid_params", "{v}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
+        text
+    );
+    let v = work
+        .ask(json!({"id": "x6", "method": "prefs.set", "params": {"content": "x".repeat(65536)}}));
+    assert_eq!(v["result"]["path"], shown, "{v}");
+
+    // An unnamed instance has no preferences file.
+    let unnamed = Ext::spawn(connect(port, &key, HOME_ID, None), standard(Arc::default()));
+    for (n, method) in ["prefs.get", "prefs.set"].into_iter().enumerate() {
+        let v = unnamed
+            .ask(json!({"id": format!("y{n}"), "method": method, "params": {"content": "x"}}));
+        assert_eq!(v["error"]["code"], "invalid_params", "{v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("name the profile"),
+            "{v}"
+        );
+    }
+    let names: Vec<String> = std::fs::read_dir(home.0.join(".config/tab-triage"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["work"]);
+
+    // None of these were relayed to the extension as requests.
+    assert_eq!(work.finish(), vec!["snapshot".to_string()]);
+    assert_eq!(unnamed.finish(), Vec::<String>::new());
+}
+
+#[test]
 fn reconnects_replace_and_disconnects_fail_requests() {
     let home = TempHome::new();
     let (port, key) = home.setup();

@@ -56,8 +56,9 @@ daemon reads it once at start; `setup` stops a running daemon.
   session, output appended to the daemon log) and waits for the socket.
 - At start the daemon binds the TCP port first, then the socket. A second
   daemon fails on the port and exits; the port is the lock.
-- It exits after 30 minutes with no CLI request in flight or received
-  (`TAB_TRIAGE_IDLE_SECS` overrides, for tests), and on `daemon.stop`,
+- It exits after 30 minutes with no CLI request in flight or received and no
+  request from an extension (`TAB_TRIAGE_IDLE_SECS` overrides, for tests);
+  pings and other events do not count. It also exits on `daemon.stop`,
   SIGTERM, SIGINT or SIGHUP. On exit it removes the socket.
 - A sleeping service worker only retries on its 30-second alarm, so after a
   daemon start an instance can take that long to appear. While the daemon has
@@ -176,6 +177,20 @@ is the only one) but has no per-instance context files.
 
 - `name.check` `{name}` → `{"name": "<slug>", "available": boolean}`. `available` is false when
   another connected instance has that name.
+- `prefs.get` `{}` → `{"path": "~/.config/tab-triage/<name>/AGENTS.md", "content": "<file text>" | null}`.
+  The instance's own preferences file, the one the CLI's snapshot prints as
+  "Instance preferences". `content` is `null` when the file does not exist;
+  `path` is for display.
+- `prefs.set` `{content: string}` → `{"path": "~/.config/tab-triage/<name>/AGENTS.md"}`.
+  Writes that file (creating its directory) through a temporary file and a
+  rename, so a reader never sees half of it. Content over 65536 bytes (UTF-8)
+  → `invalid_params`.
+
+The file is always the connection's own instance's, named after the instance
+as the daemon knows it (`hello`, `renamed`); no path comes from the caller. An
+instance with no name has no file: both methods answer `invalid_params` and
+ask the user to name the profile first. Read and write failures are
+`internal`. Requests from the extension count as activity for the idle exit.
 
 ### Error codes
 
