@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "tab-triage",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Lets a local agent read, organize and propose changes to your tabs, with a review page to accept or reject them.",
   "minimum_chrome_version": "121",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0eme0syRoEDRmh/z24IKz9fCEKI2uP16Lj5cd9o+emeu/LsctoZbjjnacqRM0RaahwMHooXeGqTRTv0axl70pyX2Xc46NX0654rEHR07HOankUWVgKyDz5hKhCxHI7IZyzRXZbsaAfilO96OSKLDEQfsml4+6z2VamH2ZyLPEtaCz/2nUNdmchYG5qMbX5wbmDJWsC5srBsN18JHrSKMwF1wsIvcs2msHG1uiCKx/Fey9kug+emeBGljt97M7EWaXd0W751Eko5nJgfsbcUT1g0eq2SuMUeWd8+BIVMamown+VhXVo2NOibkEODEQblk31ziBsxuSIF77SGabPlw+QIDAQAB",
