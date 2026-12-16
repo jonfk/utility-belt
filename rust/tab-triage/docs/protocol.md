@@ -156,7 +156,10 @@ Events have no `id`:
 An instance has no name until the user gives it one: on the review page (a
 "Name this profile" field, shown while unnamed; the page opens by itself when
 the extension is first installed) or with `tab-triage rename <name>`. The
-extension slugs the name: lowercase, `[a-z0-9-]`, other runs → `-`.
+extension slugs the name: lowercase, then NFKD with the combining accents
+dropped (`é` → `e`), then `[a-z0-9-]`, other runs → `-`. The daemon slugs names
+the same way (`src/slug.rs`) for the checks below; the two share their test
+cases.
 
 Two instances must not share a name, because the name addresses the instance
 and names its context directory:
