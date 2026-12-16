@@ -251,9 +251,18 @@ Tab, window and group ids are only unique within one browser run, and a tab
 can navigate between a snapshot and an action. `browserRun` plus each tab's
 `url` are what `batch.submit`'s `expect` checks against.
 
-`duplicates` lists sets of tab ids whose URLs are equal after dropping the
-`#fragment`. `session` is the current session, if any. The extension's own
+`duplicates` lists sets of duplicate tab ids. Two tabs are duplicates when
+their full URLs are equal, or when their page URLs (below) are equal **and**
+their titles are equal and non-empty. Each set is a connected component of
+that relation. `session` is the current session, if any. The extension's own
 pages (the review page) are left out.
+
+**Page URL.** A URL's `#fragment` is dropped only when it is a plain anchor:
+it contains none of `/`, `=`, `&`. Otherwise the whole URL is kept, because
+hash-routed apps keep the page's identity in the fragment
+(`https://spinnaker.example.com/#/applications/alpha/executions`,
+`https://search.example.com/#q=logs&t=All`). So `https://example.com/a#intro`
+has the page URL `https://example.com/a`, while those two keep theirs whole.
 
 **Tab**
 
@@ -283,7 +292,7 @@ pages (the review page) are left out.
 - `activations` counts how often the tab became active since the ledger began.
 - `bookmarkedIn` lists the paths of the bookmark folders that already hold the
   tab's URL, in tree order; empty when it is not bookmarked. URLs are compared
-  with the `#fragment` dropped, as for `duplicates`.
+  as page URLs (see above), with no title check.
 - `status` is `"unloaded"`, `"loading"`, `"complete"` or `null`. The CLI's
   text snapshot flags a tab `unloaded` when `discarded` is true or `status` is
   `"unloaded"`: exactly the tabs `content` refuses without `load`.
@@ -418,10 +427,11 @@ Methods:
 
   `expect` is what the caller last saw. If `browserRun` differs from the
   current run, or any tab named in a batch has an entry in `urls` that differs
-  from its current URL (fragments ignored), the whole call fails with `stale`
-  before anything is executed, and the message lists the tabs. The CLI fills
-  `expect` from the last snapshot it printed for that instance, so an agent
-  acting on an old snapshot cannot close a tab the user has since reused.
+  from its current URL (compared as page URLs, with no title check), the whole
+  call fails with `stale` before anything is executed, and the message lists
+  the tabs. The CLI fills `expect` from the last snapshot it printed for that
+  instance, so an agent acting on an old snapshot cannot close a tab the user
+  has since reused.
 - `batch.list` `{sessionId?: string, status?: string}` → Batch[].
 - `batch.resolve` `{batchId, decision: "accept" | "reject", excludeTabIds?: number[], note?: string, action?: Action}` → Batch.
   The same code path as the review page buttons, with `resolvedBy: "agent"`.

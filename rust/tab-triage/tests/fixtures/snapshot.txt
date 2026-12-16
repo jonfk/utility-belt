@@ -16,7 +16,7 @@ window 1 (focused, 4 tabs)
     101 | Terraform docs | https://developer.hashicorp.com/terraform | opened ~34d ago | active 12d ago | from "Google Search" | visits 5 | bookmarked in "Other Bookmarks/Infra", "Bookmarks Bar" | pinned,unloaded
     102 | A very long title that keeps going and going past the eighty character limit of… | https://example.com/a#x | opened 3h ago | active 5m ago | active
   ungrouped
-    103 | Example | https://example.com/a
+    103 | A very long title that keeps going and going past the eighty character limit of… | https://example.com/a
     104 | Reports | https://example.com/reports | unloaded
 window 2 (minimized, 1 tab)
   ungrouped
