@@ -13,6 +13,7 @@ import {
   parseResolution,
   resolveBatch,
   retargetTabId,
+  sessionUndoFailure,
   toWireBatch,
   undoOrder,
   withdrawBatch,
@@ -278,6 +279,19 @@ describe("undo rules", () => {
     const c = { ...applied({ type: "close" }), id: "b3", resolvedAt: 20 };
     const d = { ...applied({ type: "close" }), id: "b4", resolvedAt: 40, status: "undone" as const };
     expect(undoOrder([a, b, c, d]).map((x) => x.id)).toEqual(["b2", "b3", "b1"]);
+  });
+  test("sessionUndoFailure counts the undone batches and names each failure", () => {
+    expect(
+      sessionUndoFailure(2, [
+        { id: "b7", error: "group 12 no longer exists" },
+        { id: "b5", error: "1 of 3 tabs could not be put back: no window 4" },
+      ]),
+    ).toBe(
+      "undid 2 batches; 2 batches could not be undone: b7 (group 12 no longer exists); b5 (1 of 3 tabs could not be put back: no window 4)",
+    );
+    expect(sessionUndoFailure(1, [{ id: "b2", error: "e" }])).toBe(
+      "undid 1 batch; 1 batch could not be undone: b2 (e)",
+    );
   });
 });
 

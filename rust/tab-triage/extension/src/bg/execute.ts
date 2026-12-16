@@ -2,7 +2,7 @@
 import { hasUndoableEffect, isGroupLevel } from "../lib/batches";
 import { planFolderPath, type RawBookmarkNode } from "../lib/bookmarks";
 import { tabUrl } from "../lib/snapshot";
-import type { Action, Batch, Color, Item } from "../lib/types";
+import type { Action, Batch, Color, Item, ItemUndo } from "../lib/types";
 import { RpcError } from "../lib/types";
 import {
   discardWhenCommitted,
@@ -366,9 +366,13 @@ async function restorePlacement(items: Item[]): Promise<void> {
       if (tab.windowId !== u.windowId && (await windowExists(u.windowId))) props.windowId = u.windowId;
       const moved = await chrome.tabs.move(item.tabId, props);
       const windowId = (Array.isArray(moved) ? moved[0]?.windowId : moved?.windowId) ?? tab.windowId;
+      const now = await tabOrNull(item.tabId);
+      const current = now?.groupId ?? -1;
       if (u.groupId === -1) {
-        const now = await tabOrNull(item.tabId);
-        if (now && (now.groupId ?? -1) !== -1) await chrome.tabs.ungroup(item.tabId);
+        if (current !== -1) await chrome.tabs.ungroup(item.tabId);
+      } else if (!groupMap.has(u.groupId) && (await recreatedFor(current, u, windowId))) {
+        // An earlier, partly failed undo already recreated the old group.
+        groupMap.set(u.groupId, current);
       } else {
         await regroupTab(item.tabId, u.groupId, u.group, windowId, groupMap);
       }
@@ -378,7 +382,23 @@ async function restorePlacement(items: Item[]): Promise<void> {
       errors.push(errorMessage(e));
     }
   }
-  if (errors.length > 0 && errors.length === toRestore.length) throw new Error(errors[0]);
+  // Any failure fails the undo, so the batch stays undoable and can be retried.
+  if (errors.length > 0) {
+    const n = toRestore.length;
+    throw new Error(`${errors.length} of ${n} tab${n === 1 ? "" : "s"} could not be put back: ${errors[0]}`);
+  }
+}
+
+/**
+ * Whether group `current` stands in for the vanished group the tab was in:
+ * same window and title. Lets a retried undo keep the group the first attempt
+ * recreated instead of making another one.
+ */
+async function recreatedFor(current: number, u: ItemUndo, windowId: number): Promise<boolean> {
+  if (current === -1 || current === u.groupId || !u.group) return false;
+  if (await groupOrNull(u.groupId)) return false;
+  const g = await groupOrNull(current);
+  return !!g && g.windowId === windowId && (g.title ?? "") === u.group.title;
 }
 
 /** Reverses an applied/accepted batch. Caller checks undoability and sets status. */

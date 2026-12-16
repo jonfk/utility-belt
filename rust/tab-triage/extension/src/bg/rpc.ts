@@ -10,6 +10,7 @@ import {
   parseResolution,
   parseStatus,
   resolveBatch,
+  sessionUndoFailure,
   summarize,
   toWireBatch,
   undoOrder,
@@ -389,16 +390,21 @@ async function sessionUndo(p: Params): Promise<Session> {
     const sessions = await getSessions();
     const rec = pickSession(sessions, sessionId);
     const batches = await getBatches(rec.id);
+    const failed: { id: string; error: string }[] = [];
+    let undone = 0;
     for (const target of undoOrder(batches)) {
       const idx = batches.findIndex((b) => b.id === target.id);
       try {
         await undoBatch(target);
         batches[idx] = markUndone(target);
+        undone++;
       } catch (e) {
-        console.warn(`undo of ${target.id} failed`, e);
+        failed.push({ id: target.id, error: errorMessage(e) });
       }
     }
+    // The undone batches are stored; the failed ones stay undoable.
     await putBatches(rec.id, batches, sessions);
+    if (failed.length > 0) throw new RpcError("internal", sessionUndoFailure(undone, failed));
     return wireSession(await loadSession(rec, currentOf(sessions)?.id ?? null));
   });
 }

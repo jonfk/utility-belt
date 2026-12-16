@@ -327,6 +327,10 @@ A session groups every batch from one triage run.
 - `session.list` `{}` → SessionSummary[] (newest first).
 - `session.show` `{sessionId?: string}` → Session (default: current). `not_found` if none.
 - `session.undo` `{sessionId?: string}` → Session. Undoes every undoable batch, newest first.
+  A batch whose undo fails is skipped and stays undoable; the others are still
+  undone and stored. If any failed, the call then fails with `internal`, whose
+  message says how many were undone and names each failed batch with its
+  reason: `undid 2 batches; 1 batch could not be undone: b7 (…)`.
 - `session.done` `{}` → Session. Review page only (`unknown_method` for the
   agent): the user pressed Done. Submitting new proposals clears `done`.
 
@@ -476,3 +480,9 @@ A `pending` batch becomes `expired` when:
 Undo of `close` and `bookmark` survives a browser restart; the others depend on
 tab and group ids and are best-effort (`undoable` becomes `false` after a
 restart for those).
+
+An undo that fails leaves the batch as it was (`applied` or `accepted`,
+undoable). For `group`, `ungroup` and `move` that includes a partial failure:
+if any tab could not be put back the undo fails (message `2 of 9 tabs could
+not be put back: …`), and a retry moves every tab again, keeping a group the
+first attempt recreated.

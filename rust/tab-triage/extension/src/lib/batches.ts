@@ -342,6 +342,13 @@ export function undoOrder(batches: readonly Batch[]): Batch[] {
     .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt) || num(b.id) - num(a.id));
 }
 
+/** The error of a session undo in which some batches failed: how many were undone, then each failure. */
+export function sessionUndoFailure(undone: number, failed: readonly { id: string; error: string }[]): string {
+  const batches = (n: number) => `${n} ${n === 1 ? "batch" : "batches"}`;
+  const list = failed.map((f) => `${f.id} (${f.error})`).join("; ");
+  return `undid ${batches(undone)}; ${batches(failed.length)} could not be undone: ${list}`;
+}
+
 /** Strips storage-only undo data. */
 export function toWireBatch(batch: Batch): Batch {
   const { undo: _undo, ...rest } = batch;
