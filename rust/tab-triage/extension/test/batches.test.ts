@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import {
   EXPIRY_MS,
   canUndo,
@@ -34,7 +34,14 @@ const item = (tabId: number, extra: Partial<Item> = {}): Item => ({
 });
 
 const pending = (id: string, createdAt = 1000): Batch =>
-  newBatch(id, "s1", "propose", { rationale: "r", action: { type: "close" }, tabs: [1, 2, 3] }, [item(1), item(2), item(3)], createdAt);
+  newBatch(
+    id,
+    "s1",
+    "propose",
+    { rationale: "r", action: { type: "close" }, tabs: [1, 2, 3] },
+    [item(1), item(2), item(3)],
+    createdAt,
+  );
 
 function code(fn: () => unknown): string | null {
   try {
@@ -97,7 +104,9 @@ describe("parseBatchInputs", () => {
       { rationale: "b", action: { type: "move_group", groupId: 3, index: 0 } },
     ]);
     expect(code(() => parseBatchInputs([{ rationale: "a", action: { type: "close" } }]))).toBe("invalid_params");
-    expect(code(() => parseBatchInputs([{ rationale: "", action: { type: "close" }, tabs: [1] }]))).toBe("invalid_params");
+    expect(code(() => parseBatchInputs([{ rationale: "", action: { type: "close" }, tabs: [1] }]))).toBe(
+      "invalid_params",
+    );
     expect(code(() => parseBatchInputs([]))).toBe("invalid_params");
   });
 });
@@ -114,7 +123,12 @@ describe("newBatch", () => {
 describe("resolveBatch", () => {
   test("accept with excludes, note and edited action sets originalAction", () => {
     const r = parseResolution(
-      { decision: "accept", excludeTabIds: [2], note: "  keep 2  ", action: { type: "bookmark", folder: "X", close: true } },
+      {
+        decision: "accept",
+        excludeTabIds: [2],
+        note: "  keep 2  ",
+        action: { type: "bookmark", folder: "X", close: true },
+      },
       "user",
       2000,
     );
@@ -128,7 +142,10 @@ describe("resolveBatch", () => {
     expect(b.originalAction).toEqual({ type: "close" });
   });
   test("an unchanged action leaves originalAction null", () => {
-    const b = resolveBatch(pending("b1"), parseResolution({ decision: "accept", action: { type: "close" } }, "agent", 2));
+    const b = resolveBatch(
+      pending("b1"),
+      parseResolution({ decision: "accept", action: { type: "close" } }, "agent", 2),
+    );
     expect(b.originalAction).toBeNull();
     expect(b.resolvedBy).toBe("agent");
   });
@@ -147,7 +164,10 @@ describe("resolveBatch", () => {
   test("cannot switch between tab-level and group-level actions", () => {
     expect(
       code(() =>
-        resolveBatch(pending("b1"), parseResolution({ decision: "accept", action: { type: "update_group", groupId: 1, title: "x" } }, "user", 1)),
+        resolveBatch(
+          pending("b1"),
+          parseResolution({ decision: "accept", action: { type: "update_group", groupId: 1, title: "x" } }, "user", 1),
+        ),
       ),
     ).toBe("invalid_params");
   });
@@ -201,7 +221,12 @@ describe("undo rules", () => {
     expect(hasUndoableEffect({ ...b, items: [item(1, { outcome: "skipped_gone" })] })).toBe(false);
     const g = applied({ type: "update_group", groupId: 1, title: "x" });
     expect(hasUndoableEffect(g)).toBe(false);
-    expect(hasUndoableEffect({ ...g, undo: { prevGroup: { title: "", color: "blue", collapsed: false, windowId: 1, index: 0 } } })).toBe(true);
+    expect(
+      hasUndoableEffect({
+        ...g,
+        undo: { prevGroup: { title: "", color: "blue", collapsed: false, windowId: 1, index: 0 } },
+      }),
+    ).toBe(true);
   });
   test("retargetTabId rewrites pending and undoable batches only", () => {
     const p = pending("b1");

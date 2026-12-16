@@ -30,7 +30,8 @@ skill and your preference files steer it, and every action can be undone.
 
 ## Install
 
-Needs `cargo`, `bun` and `just`.
+Needs `cargo`, `pnpm` and `just`. pnpm fetches the Node version the extension's
+tooling needs, so the Node on your `PATH` does not matter.
 
 ```sh
 just install-tab-triage
@@ -94,9 +95,13 @@ Plain files, printed at the top of every snapshot:
 ## Development
 
 ```sh
-cd extension && bun install && bun run typecheck && bun test && bun run build
+cd extension && pnpm install && pnpm run check && pnpm run test && pnpm run build
 cargo test
 ```
+
+The extension's tooling is [Vite+](https://viteplus.dev): `vp pack` bundles the
+two scripts and copies `static/`, `vp test` runs the tests, and `vp check`
+formats, lints and type-checks (`pnpm run fix` applies the fixes).
 
 The crate embeds `extension/dist`, so build the extension before `cargo build`.
 To iterate on the extension, load `extension/dist` unpacked instead of the

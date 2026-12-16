@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { STALE_LIST_MAX, parseExpect, staleMessage } from "../src/lib/expect";
 import { RpcError } from "../src/lib/types";
 
@@ -37,7 +37,13 @@ describe("staleMessage", () => {
   test("no expect, or everything as expected, is not stale", () => {
     expect(staleMessage(undefined, "r1", now)).toBeNull();
     expect(staleMessage({}, "r1", now)).toBeNull();
-    expect(staleMessage({ browserRun: "r1", urls: { "101": "https://a.com/x#earlier", "102": "https://b.com/" } }, "r1", now)).toBeNull();
+    expect(
+      staleMessage(
+        { browserRun: "r1", urls: { "101": "https://a.com/x#earlier", "102": "https://b.com/" } },
+        "r1",
+        now,
+      ),
+    ).toBeNull();
   });
   test("tabs without an expected url are not checked", () => {
     expect(staleMessage({ urls: { "999": "https://elsewhere/" } }, "r1", now)).toBeNull();
@@ -46,7 +52,11 @@ describe("staleMessage", () => {
     expect(staleMessage({ browserRun: "r0", urls: {} }, "r1", now)).toContain("browser restarted");
   });
   test("a navigated tab is stale and listed", () => {
-    const msg = staleMessage({ browserRun: "r1", urls: { "101": "https://a.com/x", "102": "https://c.com/" } }, "r1", now);
+    const msg = staleMessage(
+      { browserRun: "r1", urls: { "101": "https://a.com/x", "102": "https://c.com/" } },
+      "r1",
+      now,
+    );
     expect(msg).toBe("1 tab changed since the snapshot:\n  tab 102: expected https://c.com/, now https://b.com/");
   });
   test("the list is capped", () => {

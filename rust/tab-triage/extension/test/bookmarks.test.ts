@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "vite-plus/test";
 import { folderPaths, mapBookmarkTree, planFolderPath, type RawBookmarkNode } from "../src/lib/bookmarks";
 
 const roots: RawBookmarkNode[] = [
@@ -32,8 +32,16 @@ const roots: RawBookmarkNode[] = [
 
 describe("planFolderPath", () => {
   test("matches roots case-insensitively and by alias", () => {
-    expect(planFolderPath(roots, "Other Bookmarks/JIRA")).toEqual({ parentId: "20", toCreate: [], path: "Other bookmarks/JIRA" });
-    expect(planFolderPath(roots, "bookmarks/Work")).toEqual({ parentId: "11", toCreate: [], path: "Bookmarks bar/Work" });
+    expect(planFolderPath(roots, "Other Bookmarks/JIRA")).toEqual({
+      parentId: "20",
+      toCreate: [],
+      path: "Other bookmarks/JIRA",
+    });
+    expect(planFolderPath(roots, "bookmarks/Work")).toEqual({
+      parentId: "11",
+      toCreate: [],
+      path: "Bookmarks bar/Work",
+    });
     expect(planFolderPath(roots, "Bookmarks Bar")).toEqual({ parentId: "1", toCreate: [], path: "Bookmarks bar" });
     expect(planFolderPath(roots, "mobile bookmarks/x").parentId).toBe("3");
   });
@@ -45,7 +53,11 @@ describe("planFolderPath", () => {
     });
   });
   test("an unknown first segment goes under Other Bookmarks", () => {
-    expect(planFolderPath(roots, "JIRA/new")).toEqual({ parentId: "20", toCreate: ["new"], path: "Other bookmarks/JIRA/new" });
+    expect(planFolderPath(roots, "JIRA/new")).toEqual({
+      parentId: "20",
+      toCreate: ["new"],
+      path: "Other bookmarks/JIRA/new",
+    });
     expect(planFolderPath(roots, "Reading/Later")).toEqual({
       parentId: "2",
       toCreate: ["Reading", "Later"],
@@ -53,8 +65,16 @@ describe("planFolderPath", () => {
     });
   });
   test("folder matches are case-insensitive, ignore URL nodes and empty segments", () => {
-    expect(planFolderPath(roots, "/other bookmarks//jira/")).toEqual({ parentId: "20", toCreate: [], path: "Other bookmarks/JIRA" });
-    expect(planFolderPath(roots, "Bookmarks bar/News")).toEqual({ parentId: "1", toCreate: ["News"], path: "Bookmarks bar/News" });
+    expect(planFolderPath(roots, "/other bookmarks//jira/")).toEqual({
+      parentId: "20",
+      toCreate: [],
+      path: "Other bookmarks/JIRA",
+    });
+    expect(planFolderPath(roots, "Bookmarks bar/News")).toEqual({
+      parentId: "1",
+      toCreate: ["News"],
+      path: "Bookmarks bar/News",
+    });
   });
   test("works without folderType by position", () => {
     const plain = roots.map(({ folderType: _f, ...r }) => r);

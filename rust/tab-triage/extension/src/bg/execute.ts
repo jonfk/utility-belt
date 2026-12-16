@@ -150,7 +150,13 @@ export async function executeBatch(batch: Batch): Promise<Batch> {
           if (!existing.has(url)) {
             const node = await chrome.bookmarks.create({ parentId, title: l.tab.title || url, url });
             existing.add(url);
-            l.item.undo = { windowId: l.tab.windowId, index: l.tab.index, groupId: -1, group: null, bookmarkId: node.id };
+            l.item.undo = {
+              windowId: l.tab.windowId,
+              index: l.tab.index,
+              groupId: -1,
+              group: null,
+              bookmarkId: node.id,
+            };
           }
           l.item.outcome = "done";
           if (action.close) toClose.push(l);

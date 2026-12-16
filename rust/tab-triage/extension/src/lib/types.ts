@@ -1,16 +1,6 @@
 // Wire and storage types from docs/protocol.md.
 
-export const COLORS = [
-  "grey",
-  "blue",
-  "red",
-  "yellow",
-  "green",
-  "pink",
-  "purple",
-  "cyan",
-  "orange",
-] as const;
+export const COLORS = ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"] as const;
 export type Color = (typeof COLORS)[number];
 
 export type Action =
@@ -26,14 +16,7 @@ export type Action =
 export type ActionType = Action["type"];
 
 export type BatchMode = "apply" | "propose";
-export type BatchStatus =
-  | "applied"
-  | "pending"
-  | "accepted"
-  | "rejected"
-  | "expired"
-  | "withdrawn"
-  | "undone";
+export type BatchStatus = "applied" | "pending" | "accepted" | "rejected" | "expired" | "withdrawn" | "undone";
 export const BATCH_STATUSES: readonly BatchStatus[] = [
   "applied",
   "pending",

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { acceptLabel, describeAction, outcomeLabel, shortAge } from "../src/lib/format";
 
 test("shortAge", () => {

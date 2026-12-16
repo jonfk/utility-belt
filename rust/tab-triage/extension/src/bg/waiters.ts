@@ -57,6 +57,7 @@ export async function checkWaiters(): Promise<void> {
       const session = await currentSession();
       const reason = session ? readyReason(session) : null;
       if (!session || !reason) continue;
+      // oxlint-disable-next-line unicorn/no-useless-spread -- iterate a copy: entries are removed inside the loop
       for (const w of [...waiters]) {
         clearTimeout(w.timer);
         waiters.delete(w);

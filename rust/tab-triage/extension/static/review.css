@@ -443,15 +443,33 @@ p.empty {
   background: var(--sw);
   flex: none;
 }
-.g-grey { --sw: var(--g-grey); }
-.g-blue { --sw: var(--g-blue); }
-.g-red { --sw: var(--g-red); }
-.g-yellow { --sw: var(--g-yellow); }
-.g-green { --sw: var(--g-green); }
-.g-pink { --sw: var(--g-pink); }
-.g-purple { --sw: var(--g-purple); }
-.g-cyan { --sw: var(--g-cyan); }
-.g-orange { --sw: var(--g-orange); }
+.g-grey {
+  --sw: var(--g-grey);
+}
+.g-blue {
+  --sw: var(--g-blue);
+}
+.g-red {
+  --sw: var(--g-red);
+}
+.g-yellow {
+  --sw: var(--g-yellow);
+}
+.g-green {
+  --sw: var(--g-green);
+}
+.g-pink {
+  --sw: var(--g-pink);
+}
+.g-purple {
+  --sw: var(--g-purple);
+}
+.g-cyan {
+  --sw: var(--g-cyan);
+}
+.g-orange {
+  --sw: var(--g-orange);
+}
 
 /* ------------------------------------------------------------------ rows */
 

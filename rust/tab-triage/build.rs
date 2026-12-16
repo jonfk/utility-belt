@@ -11,7 +11,7 @@ fn main() {
     if !manifest.is_file() {
         panic!(
             "\n\n{} is missing: the extension is embedded in the binary and must be built first.\n\
-             Run `bun install && bun run build` in extension/, then build again.\n\n",
+             Run `pnpm install && pnpm run build` in extension/, then build again.\n\n",
             manifest.display()
         );
     }

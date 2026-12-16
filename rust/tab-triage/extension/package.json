@@ -3,13 +3,21 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun run build.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "build": "rm -rf dist && vp pack",
+    "test": "vp test",
+    "check": "vp check",
+    "fix": "vp check --fix"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
     "@types/chrome": "^0.3.10",
-    "typescript": "^7.0.2"
-  }
+    "vite-plus": "^1.10.0"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "^24.11.0",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "pnpm@12.28.0"
 }

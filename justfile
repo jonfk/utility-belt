@@ -80,7 +80,7 @@ install-classdojo-dl:
 
 # Install tab-triage: builds the extension, then the binary that embeds it. Run `tab-triage setup` afterwards.
 install-tab-triage:
-    cd rust/tab-triage/extension && bun run build
+    cd rust/tab-triage/extension && pnpm install --frozen-lockfile && pnpm run build
     cargo install --path rust/tab-triage --locked --force
 
 # Install codex-commit using cargo and install runtime assets

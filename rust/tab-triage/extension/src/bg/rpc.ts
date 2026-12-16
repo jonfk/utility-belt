@@ -212,7 +212,10 @@ function waitForComplete(tabId: number, timeoutMs: number): Promise<void> {
     const removed = (id: number) => {
       if (id === tabId) finish(new RpcError("not_found", `tab ${tabId} was closed while loading`));
     };
-    const timer = setTimeout(() => finish(new RpcError("not_loaded", `tab ${tabId} did not finish loading in 30 s`)), timeoutMs);
+    const timer = setTimeout(
+      () => finish(new RpcError("not_loaded", `tab ${tabId} did not finish loading in 30 s`)),
+      timeoutMs,
+    );
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.onRemoved.addListener(removed);
     void chrome.tabs.get(tabId).then(
@@ -226,17 +229,20 @@ function waitForComplete(tabId: number, timeoutMs: number): Promise<void> {
 
 async function content(p: Params) {
   const tabId = p.tabId;
-  if (typeof tabId !== "number" || !Number.isInteger(tabId)) throw new RpcError("invalid_params", "tabId must be an integer");
+  if (typeof tabId !== "number" || !Number.isInteger(tabId))
+    throw new RpcError("invalid_params", "tabId must be an integer");
   let maxChars = 4000;
   if (p.maxChars !== undefined && p.maxChars !== null) {
-    if (typeof p.maxChars !== "number" || p.maxChars < 0) throw new RpcError("invalid_params", "maxChars must be a non-negative number");
+    if (typeof p.maxChars !== "number" || p.maxChars < 0)
+      throw new RpcError("invalid_params", "maxChars must be a non-negative number");
     maxChars = Math.floor(p.maxChars);
   }
   const load = p.load === true;
   let tab = await tabOrNull(tabId);
   if (!tab) throw new RpcError("not_found", `no tab ${tabId}`);
   const url = tabUrl(tab);
-  if (!isScriptableUrl(url)) throw new RpcError("unsupported", `the browser does not allow reading ${url || "this page"}`);
+  if (!isScriptableUrl(url))
+    throw new RpcError("unsupported", `the browser does not allow reading ${url || "this page"}`);
   let loaded = false;
   if (tab.discarded || tab.status === "unloaded") {
     if (!load) throw new RpcError("not_loaded", `tab ${tabId} is not loaded; pass load: true to load it`);
@@ -520,7 +526,8 @@ async function batchUndo(p: Params): Promise<Batch> {
 async function wait(p: Params) {
   let timeoutMs = 600_000;
   if (p.timeoutMs !== undefined && p.timeoutMs !== null) {
-    if (typeof p.timeoutMs !== "number" || p.timeoutMs < 0) throw new RpcError("invalid_params", "timeoutMs must be a non-negative number");
+    if (typeof p.timeoutMs !== "number" || p.timeoutMs < 0)
+      throw new RpcError("invalid_params", "timeoutMs must be a non-negative number");
     timeoutMs = p.timeoutMs;
   }
   const session = await serialize(async () => {
@@ -548,6 +555,7 @@ export async function openReview(): Promise<{ tabId: number }> {
     return { tabId: existing.id };
   }
   const created = await chrome.tabs.create({ url, active: true });
-  if (created.windowId !== undefined) await chrome.windows.update(created.windowId, { focused: true }).catch(() => undefined);
+  if (created.windowId !== undefined)
+    await chrome.windows.update(created.windowId, { focused: true }).catch(() => undefined);
   return { tabId: created.id! };
 }

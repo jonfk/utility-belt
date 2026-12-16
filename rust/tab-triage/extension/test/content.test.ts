@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { collapseBlankLines, isScriptableUrl, truncate } from "../src/lib/content";
 
 test("collapseBlankLines keeps single blank lines and trims", () => {

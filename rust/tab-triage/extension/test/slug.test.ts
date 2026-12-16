@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test } from "vite-plus/test";
 import { slugify } from "../src/lib/slug";
 
 test("slugify lowercases and replaces other runs with a dash", () => {

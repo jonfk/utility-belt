@@ -33,7 +33,9 @@ class RpcFailure extends Error {
 }
 
 async function rpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  const res = (await chrome.runtime.sendMessage({ type: "tab-triage-rpc", method, params })) as RpcResponseMessage | undefined;
+  const res = (await chrome.runtime.sendMessage({ type: "tab-triage-rpc", method, params })) as
+    | RpcResponseMessage
+    | undefined;
   if (!res) throw new RpcFailure("internal", "no response from the extension service worker");
   if (!res.ok) throw new RpcFailure(res.error.code, res.error.message);
   return res.result as T;
@@ -245,7 +247,9 @@ function renderHeader(): void {
   const done = $<HTMLButtonElement>("#done");
   done.disabled = !s || !isCurrent || s.done;
   done.textContent = s?.done ? "Marked done" : "Done";
-  done.title = isCurrent ? "Tell the agent you have finished reviewing (D)" : "Only the current session can be marked done";
+  done.title = isCurrent
+    ? "Tell the agent you have finished reviewing (D)"
+    : "Only the current session can be marked done";
   const undoAll = $<HTMLButtonElement>("#undo-session");
   undoAll.disabled = !s || !s.batches.some((b) => (b.status === "applied" || b.status === "accepted") && b.undoable);
   $("#readonly-note").hidden = !s || isCurrent;
@@ -363,12 +367,17 @@ function renderRow(b: Batch, item: Item, idx: number, editable: boolean): HTMLLI
   if (tab?.discarded) badges.append(h("span", { class: "badge" }, "discarded"));
   if (tab && tab.groupId !== -1 && state.groups.has(tab.groupId)) {
     const g = state.groups.get(tab.groupId)!;
-    badges.append(h("span", { class: "badge group-badge", title: `In group ${g.title || "untitled"}` }, swatch(g.color), g.title || "group"));
+    badges.append(
+      h(
+        "span",
+        { class: "badge group-badge", title: `In group ${g.title || "untitled"}` },
+        swatch(g.color),
+        g.title || "group",
+      ),
+    );
   }
   if (outcome) {
-    badges.append(
-      h("span", { class: `badge outcome outcome-${item.outcome}`, title: item.error ?? "" }, outcome),
-    );
+    badges.append(h("span", { class: `badge outcome outcome-${item.outcome}`, title: item.error ?? "" }, outcome));
   }
 
   const age = tab?.createdAt != null ? `opened ${shortAge(tab.createdAt, Date.now())}` : "";
@@ -395,9 +404,23 @@ function renderRow(b: Batch, item: Item, idx: number, editable: boolean): HTMLLI
         })
       : h("span", { class: "check-spacer" }),
     favicon(item.url),
-    h("span", { class: "titlecell" }, title, h("span", { class: "url", title: item.url }, h("span", { class: "host" }, host), h("span", { class: "path" }, path))),
+    h(
+      "span",
+      { class: "titlecell" },
+      title,
+      h(
+        "span",
+        { class: "url", title: item.url },
+        h("span", { class: "host" }, host),
+        h("span", { class: "path" }, path),
+      ),
+    ),
     h("span", { class: "age", title: ageTitle }, age),
-    h("span", { class: "last", title: tab?.lastAccessed != null ? new Date(tab.lastAccessed).toLocaleString() : "" }, last),
+    h(
+      "span",
+      { class: "last", title: tab?.lastAccessed != null ? new Date(tab.lastAccessed).toLocaleString() : "" },
+      last,
+    ),
     badges,
   );
   return li;
@@ -414,8 +437,16 @@ function renderActionEditor(b: Batch): HTMLElement {
     const seg = h(
       "div",
       { class: "segmented", role: "radiogroup", "aria-label": "Action" },
-      h("button", { type: "button", role: "radio", "aria-checked": String(!isBookmark), "data-action": "mode-close" }, "Close"),
-      h("button", { type: "button", role: "radio", "aria-checked": String(isBookmark), "data-action": "mode-bookmark" }, "Bookmark and close"),
+      h(
+        "button",
+        { type: "button", role: "radio", "aria-checked": String(!isBookmark), "data-action": "mode-close" },
+        "Close",
+      ),
+      h(
+        "button",
+        { type: "button", role: "radio", "aria-checked": String(isBookmark), "data-action": "mode-bookmark" },
+        "Bookmark and close",
+      ),
     );
     wrap.append(seg);
     if (isBookmark) wrap.append(folderField(d.folder));
@@ -448,19 +479,16 @@ function renderActionEditor(b: Batch): HTMLElement {
       "div",
       { class: "swatches", role: "radiogroup", "aria-label": "Group colour" },
       ...COLORS.map((c) =>
-        h(
-          "button",
-          {
-            type: "button",
-            role: "radio",
-            class: `swatch-btn g-${c}`,
-            "aria-checked": String((a.color ?? "grey") === c),
-            "aria-label": c,
-            title: c,
-            "data-action": "color",
-            "data-color": c,
-          },
-        ),
+        h("button", {
+          type: "button",
+          role: "radio",
+          class: `swatch-btn g-${c}`,
+          "aria-checked": String((a.color ?? "grey") === c),
+          "aria-label": c,
+          title: c,
+          "data-action": "color",
+          "data-color": c,
+        }),
       ),
     );
     wrap.append(
@@ -540,7 +568,12 @@ function renderPendingCard(b: Batch): HTMLElement {
       h("button", { type: "button", class: "reject", "data-action": "reject", disabled: busy }, "Reject"),
       h(
         "button",
-        { type: "button", class: "accept primary", "data-action": "accept", disabled: busy || (!groupLevel && sel === 0) },
+        {
+          type: "button",
+          class: "accept primary",
+          "data-action": "accept",
+          disabled: busy || (!groupLevel && sel === 0),
+        },
         groupLevel ? "Accept" : acceptLabel(sel, total),
       ),
     ),
@@ -575,9 +608,13 @@ function renderCompactCard(b: Batch, section: "applied" | "resolved"): HTMLEleme
     h("span", { class: "rationale", title: b.rationale }, b.rationale),
     h("span", { class: "sentence" }, describeAction(b.action, groupName)),
     h("span", { class: "count" }, countText),
-    changed > 0 ? h("span", { class: "badge outcome outcome-skipped_changed" }, `${changed} changed since proposed`) : "",
+    changed > 0
+      ? h("span", { class: "badge outcome outcome-skipped_changed" }, `${changed} changed since proposed`)
+      : "",
     h("span", { class: "who" }, [who, shortAge(when, Date.now())].filter(Boolean).join(" · ")),
-    canUndo ? h("button", { type: "button", class: "undo", "data-action": "undo", disabled: state.busy.has(b.id) }, "Undo") : "",
+    canUndo
+      ? h("button", { type: "button", class: "undo", "data-action": "undo", disabled: state.busy.has(b.id) }, "Undo")
+      : "",
   );
   const card = h(
     "article",
@@ -587,7 +624,13 @@ function renderCompactCard(b: Batch, section: "applied" | "resolved"): HTMLEleme
   if (expanded) {
     const details = h("div", { class: "details" });
     if (b.originalAction) {
-      details.append(h("p", { class: "muted small" }, `Edited before accepting; originally: ${describeAction(b.originalAction, groupName)}`));
+      details.append(
+        h(
+          "p",
+          { class: "muted small" },
+          `Edited before accepting; originally: ${describeAction(b.originalAction, groupName)}`,
+        ),
+      );
     }
     if (b.note) details.append(h("p", { class: "note-text" }, h("span", { class: "muted" }, "Note: "), b.note));
     const rows = h("ol", { class: "rows" });
@@ -682,7 +725,9 @@ function renderSections(): void {
           "div",
           { class: "empty" },
           h("p", {}, "Nothing waiting for review. New proposals from your agent appear here as they arrive."),
-          !s.done ? h("p", { class: "muted" }, "When you have finished, press Done (D) so a waiting agent can carry on.") : "",
+          !s.done
+            ? h("p", { class: "muted" }, "When you have finished, press Done (D) so a waiting agent can carry on.")
+            : "",
         ),
       );
     }
@@ -693,7 +738,11 @@ function renderSections(): void {
       h(
         "div",
         { class: "empty" },
-        h("p", {}, `Viewing a past session (${s.title || "Untitled session"}, ${s.id}). It is read-only apart from undo.`),
+        h(
+          "p",
+          {},
+          `Viewing a past session (${s.title || "Untitled session"}, ${s.id}). It is read-only apart from undo.`,
+        ),
       ),
     );
   }
@@ -719,7 +768,9 @@ function renderSections(): void {
   );
 
   for (const c of cards()) c.classList.toggle("focused", c.dataset.batch === state.focusedCard);
+  // oxlint-disable-next-line unicorn/no-useless-spread -- iterate a copy: entries are removed inside the loop
   for (const id of [...cardCache.keys()]) if (!seen.has(id)) cardCache.delete(id);
+  // oxlint-disable-next-line unicorn/no-useless-spread -- iterate a copy: entries are removed inside the loop
   for (const id of [...state.drafts.keys()]) {
     const b = s.batches.find((x) => x.id === id);
     if (b && b.status !== "pending") state.drafts.delete(id);
@@ -757,8 +808,16 @@ function applyFocus(previouslyActive: Element | null = null): void {
   for (const c of all) c.classList.toggle("focused", c.dataset.batch === state.focusedCard);
   const el = cardById(state.focusedCard);
   const active = document.activeElement;
-  const typing = active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement;
-  if (el && !typing && (active === document.body || active === null || active?.classList.contains("card") || previouslyActive?.classList.contains("card"))) {
+  const typing =
+    active instanceof HTMLInputElement || active instanceof HTMLSelectElement || active instanceof HTMLTextAreaElement;
+  if (
+    el &&
+    !typing &&
+    (active === document.body ||
+      active === null ||
+      active?.classList.contains("card") ||
+      previouslyActive?.classList.contains("card"))
+  ) {
     el.focus({ preventScroll: true });
   }
   updateRowFocus();
@@ -890,7 +949,8 @@ async function resolve(b: Batch, decision: "accept" | "reject"): Promise<void> {
     if (decision === "accept") {
       const skipped = res.items.filter((i) => i.outcome === "skipped_changed" || i.outcome === "skipped_gone").length;
       const errors = res.items.filter((i) => i.outcome === "error").length;
-      if (errors) toast(`${plural(errors, "tab")} failed: ${res.items.find((i) => i.outcome === "error")?.error ?? ""}`);
+      if (errors)
+        toast(`${plural(errors, "tab")} failed: ${res.items.find((i) => i.outcome === "error")?.error ?? ""}`);
       else if (skipped) toast(`Accepted; ${plural(skipped, "tab")} skipped because it changed or closed.`, "info");
     }
   } catch (e) {
@@ -1187,7 +1247,15 @@ function boot(): void {
   chrome.tabs.onCreated.addListener(tabsChanged);
   chrome.tabs.onRemoved.addListener(tabsChanged);
   chrome.tabs.onUpdated.addListener((_id, info) => {
-    if (info.url || info.title || info.status || info.pinned !== undefined || info.audible !== undefined || info.discarded !== undefined || info.groupId !== undefined) {
+    if (
+      info.url ||
+      info.title ||
+      info.status ||
+      info.pinned !== undefined ||
+      info.audible !== undefined ||
+      info.discarded !== undefined ||
+      info.groupId !== undefined
+    ) {
       tabsChanged();
     }
   });
@@ -1196,7 +1264,12 @@ function boot(): void {
     chrome.tabGroups.onUpdated.addListener(tabsChanged);
     chrome.tabGroups.onRemoved.addListener(tabsChanged);
   }
-  for (const ev of [chrome.bookmarks.onCreated, chrome.bookmarks.onRemoved, chrome.bookmarks.onChanged, chrome.bookmarks.onMoved]) {
+  for (const ev of [
+    chrome.bookmarks.onCreated,
+    chrome.bookmarks.onRemoved,
+    chrome.bookmarks.onChanged,
+    chrome.bookmarks.onMoved,
+  ]) {
     (ev as chrome.events.Event<() => void>).addListener(scheduleFolders);
   }
   // Relative times and 24 h expiry.
