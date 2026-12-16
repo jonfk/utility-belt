@@ -202,6 +202,27 @@ describe("resolveBatch", () => {
       ),
     ).toBe("invalid_params");
   });
+  test("a group-level batch cannot exclude tabs: it acts on the whole group", () => {
+    for (const action of [
+      { type: "update_group", groupId: 7, collapsed: true },
+      { type: "move_group", groupId: 7, index: 0 },
+    ] as const) {
+      const b = newBatch("b2", "s1", "propose", { rationale: "r", action }, [item(1), item(2)], 1000);
+      for (const decision of ["accept", "reject"]) {
+        let message = "";
+        try {
+          resolveBatch(b, parseResolution({ decision, excludeTabIds: [2] }, "agent", 1));
+        } catch (e) {
+          expect(e instanceof RpcError && e.code).toBe("invalid_params");
+          message = (e as Error).message;
+        }
+        expect(message).toContain("acts on the whole group");
+      }
+      expect(resolveBatch(b, parseResolution({ decision: "accept", excludeTabIds: [] }, "agent", 1)).status).toBe(
+        "accepted",
+      );
+    }
+  });
   test("bad decision is invalid_params", () => {
     expect(code(() => parseResolution({ decision: "maybe" }, "user", 1))).toBe("invalid_params");
   });

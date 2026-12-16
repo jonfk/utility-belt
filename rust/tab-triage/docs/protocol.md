@@ -469,7 +469,10 @@ Methods:
 - `batch.resolve` `{batchId, decision: "accept" | "reject", excludeTabIds?: number[], note?: string, action?: Action}` → Batch.
   The same code path as the review page buttons, with `resolvedBy: "agent"`.
   `action`, when present, replaces the batch's action before executing.
-  `not_pending` if the batch isn't pending.
+  `not_pending` if the batch isn't pending. A group-level batch
+  (`update_group`, `move_group`) acts on the whole group, so a non-empty
+  `excludeTabIds` for one → `invalid_params`; the review page shows its tabs
+  without ticks.
 - `batch.withdraw` `{batchId}` → Batch. Agent retracts a pending proposal.
 - `batch.undo` `{batchId}` → Batch. Reverses an `applied` or `accepted` batch;
   `invalid_params` if it is not undoable.

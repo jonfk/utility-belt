@@ -239,6 +239,11 @@ export function parseResolution(params: Record<string, unknown>, actor: Actor, n
  */
 export function resolveBatch(batch: Batch, r: Resolution): Batch {
   assertPending(batch);
+  if (isGroupLevel(batch.action) && (r.excludeTabIds?.length ?? 0) > 0) {
+    bad(
+      `batch ${batch.id} is ${batch.action.type}, which acts on the whole group: it cannot exclude tabs; accept or reject it as a whole`,
+    );
+  }
   const next: Batch = structuredClone(batch);
   const excluded = new Set(r.excludeTabIds ?? []);
   for (const item of next.items) item.selected = !excluded.has(item.tabId);
