@@ -436,6 +436,8 @@ fn instances(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+const UNNAMED_NOTE: &str = "This instance has no name yet, so it has no per-instance files. It names itself within a minute of first loading; `tab-triage rename <name>` names it now.";
+
 fn read_context(path: PathBuf) -> (PathBuf, Option<String>) {
     let content = std::fs::read_to_string(&path).ok();
     (path, content)
@@ -447,31 +449,31 @@ fn snapshot(ctx: &Ctx, now: f64) -> Result<()> {
     if let Err(e) = snapshot_cache::save(&ctx.paths, &inst.info.instance_id, &cache) {
         eprintln!("note: could not save the snapshot for the stale-tab check: {e:#}");
     }
+    // (heading, json key, path, content). An instance with no name yet has no
+    // folder: its per-instance files are reported as unavailable, not created.
     let key = inst.info.key();
-    let dir = ctx.paths.instance_dir(&key);
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("note: could not create {}: {e}", dir.display());
+    let mut files: Vec<(&'static str, &'static str, Option<PathBuf>, Option<String>)> = Vec::new();
+    let (path, content) = read_context(ctx.paths.global_agents());
+    files.push(("Preferences", "global", Some(path), content));
+    match &key {
+        Some(key) => {
+            let dir = ctx.paths.instance_dir(key);
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                eprintln!("note: could not create {}: {e}", dir.display());
+            }
+            let (path, content) = read_context(ctx.paths.instance_agents(key));
+            files.push(("Instance preferences", "instance", Some(path), content));
+            let (path, content) = read_context(ctx.paths.instance_memory(key));
+            files.push(("Agent memory", "memory", Some(path), content));
+        }
+        None => {
+            files.push(("Instance preferences", "instance", None, None));
+            files.push(("Agent memory", "memory", None, None));
+        }
     }
-    let files = [
-        (
-            "Preferences",
-            "global",
-            read_context(ctx.paths.global_agents()),
-        ),
-        (
-            "Instance preferences",
-            "instance",
-            read_context(ctx.paths.instance_agents(&key)),
-        ),
-        (
-            "Agent memory",
-            "memory",
-            read_context(ctx.paths.instance_memory(&key)),
-        ),
-    ];
     if ctx.json {
         let mut context = serde_json::Map::new();
-        for (_, k, (path, content)) in &files {
+        for (_, k, path, content) in &files {
             context.insert((*k).into(), json!({"path": path, "content": content}));
         }
         let out = json!({"context": context, "snapshot": v});
@@ -481,14 +483,21 @@ fn snapshot(ctx: &Ctx, now: f64) -> Result<()> {
     let snap: Snapshot = serde_json::from_value(v).context("unexpected snapshot shape")?;
     let context: Vec<ContextFile> = files
         .into_iter()
-        .map(|(heading, _, (path, content))| ContextFile {
-            heading,
-            display_path: ctx.paths.tilde(&path),
-            content,
+        .map(|(heading, _, path, content)| match path {
+            Some(path) => ContextFile {
+                heading,
+                display_path: ctx.paths.tilde(&path),
+                content,
+            },
+            None => ContextFile {
+                heading,
+                display_path: "(none yet)".to_string(),
+                content: Some(UNNAMED_NOTE.to_string()),
+            },
         })
         .collect();
     let header = SnapshotHeader {
-        instance: &key,
+        instance: inst.info.display_name(),
         browser: inst.info.browser.as_deref().unwrap_or("unknown browser"),
     };
     print!("{}", format::snapshot(&snap, &header, &context, now));
@@ -543,7 +552,7 @@ fn submit(ctx: &Ctx, mode: &str, args: SubmitArgs) -> Result<()> {
 fn paths(ctx: &Ctx) -> Result<()> {
     let p = &ctx.paths;
     let selected = ctx.select();
-    let key = selected.as_ref().ok().map(|i| i.info.key());
+    let key = selected.as_ref().ok().and_then(|i| i.info.key());
     if ctx.json {
         let mut v = json!({
             "socketDir": p.run_dir(),
@@ -567,7 +576,7 @@ fn paths(ctx: &Ctx) -> Result<()> {
             println!("agent memory: {}", p.instance_memory(k).display());
         }
         (None, Err(e)) => eprintln!("note: no instance selected, so no per-instance paths: {e:#}"),
-        (None, Ok(_)) => {}
+        (None, Ok(_)) => eprintln!("note: {UNNAMED_NOTE}"),
     }
     Ok(())
 }

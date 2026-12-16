@@ -72,13 +72,15 @@ impl InstanceInfo {
         self.name.as_deref().unwrap_or("(unnamed)")
     }
 
-    /// Directory name for per-instance context files: the name when it is a
-    /// safe single path segment, else the instance id.
-    pub fn key(&self) -> String {
-        match self.name.as_deref() {
-            Some(n) if is_safe_segment(n) => n.to_string(),
-            _ => self.instance_id.clone(),
-        }
+    /// Directory name for per-instance context files: the instance name.
+    /// None while the instance has no name (or one that is not a safe single
+    /// path segment): a folder made under some stand-in key would be orphaned
+    /// the moment the instance names itself.
+    pub fn key(&self) -> Option<String> {
+        self.name
+            .as_deref()
+            .filter(|n| is_safe_segment(n))
+            .map(str::to_string)
     }
 }
 
@@ -294,9 +296,9 @@ mod tests {
 
     #[test]
     fn instance_key_falls_back_to_id() {
-        assert_eq!(inst(Some("work"), "id").info.key(), "work");
-        assert_eq!(inst(None, "id").info.key(), "id");
-        assert_eq!(inst(Some("../x"), "id").info.key(), "id");
-        assert_eq!(inst(Some(".."), "id").info.key(), "id");
+        assert_eq!(inst(Some("work"), "id").info.key().as_deref(), Some("work"));
+        assert_eq!(inst(None, "id").info.key(), None);
+        assert_eq!(inst(Some("../x"), "id").info.key(), None);
+        assert_eq!(inst(Some(".."), "id").info.key(), None);
     }
 }
