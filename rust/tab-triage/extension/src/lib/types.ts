@@ -189,14 +189,20 @@ export type Ledger = Record<string, LedgerEntry>;
 
 export interface InstanceRecord {
   instanceId: string;
+  /** Slug the user chose; null until they name the instance. */
   name: string | null;
+  /** What the extension detected about its own browser. */
   browser: string | null;
-  profileName: string | null;
-  profileCandidates: string[];
-  hostVersion: string | null;
+  /** From the daemon's last `welcome`. */
+  daemonVersion: string | null;
 }
 
-export type ConnectionState = "connecting" | "connected" | "reconnecting" | "host_not_installed";
+/**
+ * The link to the daemon. `daemon_not_running` is the normal idle state;
+ * `not_paired`: pairing.json is missing or invalid; `auth_failed`: the daemon's
+ * handshake proof did not match the pairing secret.
+ */
+export type ConnectionState = "connecting" | "connected" | "daemon_not_running" | "not_paired" | "auth_failed";
 export interface ConnectionRecord {
   state: ConnectionState;
   lastError: string | null;

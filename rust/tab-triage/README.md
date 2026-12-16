@@ -10,16 +10,18 @@ them (Chrome, Edge, Brave); Arc and Opera reportedly do not.
 ## Parts
 
 ```
-agent ─▶ tab-triage CLI ─▶ native host ─▶ extension (service worker + review page)
-          unix socket       native messaging
+agent ─▶ tab-triage CLI ─▶ daemon ◀─ extension (service worker + review page)
+          unix socket       WebSocket on 127.0.0.1
 ```
 
-- **`tab-triage`** (Rust): the CLI the agent runs, and, when the browser
-  starts it, the native-messaging host. One binary with the extension and
-  the skill embedded.
+- **`tab-triage`** (Rust): the CLI the agent runs, and a small daemon the CLI
+  starts on first use and that exits after 30 idle minutes. One binary with
+  the extension and the skill embedded.
 - **Extension** (`extension/`, TypeScript): reads tabs, groups and bookmarks,
   executes actions, keeps the proposal queue and undo journal, and serves the
-  review page. It holds all state, so reviewing works with no agent running.
+  review page. It holds all state, so reviewing works with no agent and no
+  daemon running. It connects out to the daemon; the browser never starts a
+  program.
 - **Skill** (`skill/tab-triage/SKILL.md`): tells the agent how to run a triage
   and what to apply versus propose.
 
@@ -41,21 +43,26 @@ tab-triage setup
 `setup` writes, and lists as it goes:
 
 - the unpacked extension to `~/.local/share/tab-triage/extension/`;
-- a native-messaging host manifest (`ca.jonfk.tab_triage.json`) into the
-  `NativeMessagingHosts` folder of each installed browser, which is what
-  allows the extension to start `tab-triage`;
+- a pairing file, `pairing.json`, inside that folder: the daemon's port and a
+  random secret that the daemon and the extension prove to each other before
+  they exchange anything (`setup --port <n>` changes the port, default 47821);
 - the skill into `~/.claude/skills/tab-triage` and `~/.agents/skills/tab-triage`.
 
 Then, once per browser profile:
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and choose `~/.local/share/tab-triage/extension/`.
+3. On the page that opens, give the profile a name (`work`, `personal`).
 
 Leave Developer mode on: Chrome disables unpacked extensions when it is off.
 
-The extension names the instance after the browser profile when it can tell
-which one it is in (this can take up to a minute after the first load);
-otherwise its page asks. `tab-triage instances` lists the connected ones.
+The name is how you and the agent address that profile, and it names the
+profile's preference folder. tab-triage reads no browser files, so it cannot
+work the name out itself. `tab-triage rename` changes it, and
+`tab-triage instances` lists the connected profiles.
+
+The first command after a while starts the daemon and can then wait up to 30
+seconds: a sleeping extension only looks for the daemon that often.
 
 To upgrade, run both install commands again; the extension reloads itself.
 `tab-triage uninstall` removes everything `setup` wrote except your
@@ -105,7 +112,11 @@ formats, lints and type-checks (`pnpm run fix` applies the fixes).
 
 The crate embeds `extension/dist`, so build the extension before `cargo build`.
 To iterate on the extension, load `extension/dist` unpacked instead of the
-installed copy; it has the same ID.
+installed copy; it has the same ID. Copy `pairing.json` into it from the
+installed copy after each build, or it will not connect.
+
+`tab-triage daemon run` runs the daemon in the foreground; `daemon status` and
+`daemon stop` do what they say. Its log is `~/.local/state/tab-triage/daemon.log`.
 
 ## Limits
 
@@ -113,5 +124,9 @@ installed copy; it has the same ID.
   position, typed text and back-history are not restored.
 - Reading a tab's text (`tab-triage content`) needs the page to be loaded;
   `--load` loads it.
-- Any process running as you can connect to the socket and drive the
-  extension. The socket is not reachable by other users or over the network.
+- Any process running as you can drive the extension: it can connect to the
+  CLI's socket and read the pairing secret. Other users on the machine and web
+  pages cannot: the daemon listens on `127.0.0.1` only, accepts only the
+  extension's origin, and both ends must prove they hold the secret.
+- While no daemon is running, each profile's extension tries the port every 30
+  seconds.

@@ -1,5 +1,6 @@
-//! `setup`, `uninstall` and `skill`: the embedded extension and skill, and
-//! the native messaging host manifests.
+//! `setup`, `uninstall` and `skill`: the embedded extension and skill, the
+//! pairing file, and cleanup of the native messaging manifests that older
+//! versions wrote.
 
 use std::fs;
 use std::io;
@@ -7,23 +8,38 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use include_dir::{Dir, include_dir};
-use serde_json::json;
 
-use crate::paths::{HOST_NAME, Paths, allowed_origin};
-use crate::profile::BROWSERS;
+use crate::client::Daemon;
+use crate::pairing::{self, Outcome};
+use crate::paths::Paths;
 
 static EXTENSION: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/extension/dist");
 static SKILL: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/skill/tab-triage");
+
+/// File name of the native messaging host manifest that versions before 0.2
+/// wrote; `setup` and `uninstall` delete it.
+const LEGACY_MANIFEST: &str = "ca.jonfk.tab_triage.json";
+
+/// User data dirs of the browsers older versions wrote a host manifest for:
+/// (macOS, relative to `~/Library/Application Support/`; Linux, relative to `~`).
+const LEGACY_BROWSER_DIRS: &[(&str, Option<&str>)] = &[
+    ("Google/Chrome for Testing", None),
+    ("Google/Chrome", Some(".config/google-chrome")),
+    (
+        "BraveSoftware/Brave-Browser",
+        Some(".config/BraveSoftware/Brave-Browser"),
+    ),
+    ("Microsoft Edge", Some(".config/microsoft-edge")),
+    ("Chromium", Some(".config/chromium")),
+    ("Vivaldi", None),
+    ("Arc/User Data", None),
+];
 
 pub fn skill_md() -> &'static str {
     SKILL
         .get_file("SKILL.md")
         .and_then(|f| f.contents_utf8())
         .unwrap_or("")
-}
-
-fn manifest_file_name() -> String {
-    format!("{HOST_NAME}.json")
 }
 
 /// Remove whatever is at `path`: a symlink itself (never its target), a
@@ -63,18 +79,44 @@ fn write_dir_into(dir: &Dir, root: &Path, written: &mut Vec<PathBuf>) -> Result<
     Ok(())
 }
 
-/// Directories that receive the host manifest: `NativeMessagingHosts/`
-/// under every known browser's existing user data dir, plus extras.
-fn manifest_dirs(paths: &Paths, extra: &[PathBuf]) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = BROWSERS
+/// Where older versions may have left a host manifest.
+fn legacy_manifests(paths: &Paths) -> Vec<PathBuf> {
+    LEGACY_BROWSER_DIRS
         .iter()
-        .filter_map(|b| b.user_data_dir(&paths.home))
-        .filter(|d| d.is_dir())
-        .map(|d| d.join("NativeMessagingHosts"))
-        .collect();
-    dirs.extend(extra.iter().cloned());
-    dirs.dedup();
-    dirs
+        .filter_map(|(macos, linux)| {
+            if cfg!(target_os = "macos") {
+                Some(paths.home.join("Library/Application Support").join(macos))
+            } else {
+                linux.map(|d| paths.home.join(d))
+            }
+        })
+        .map(|d| d.join("NativeMessagingHosts").join(LEGACY_MANIFEST))
+        .collect()
+}
+
+/// Delete the legacy host manifests; one output line per file removed.
+fn remove_legacy_manifests(paths: &Paths, out: &mut String) -> Result<()> {
+    for p in legacy_manifests(paths) {
+        if remove_entry(&p).with_context(|| format!("removing {}", p.display()))? {
+            out.push_str(&format!(
+                "removed legacy native messaging host manifest {}\n",
+                p.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Stop a running daemon; one output line if there was one.
+fn stop_daemon(paths: &Paths, out: &mut String) -> Result<()> {
+    if let Some((daemon, status)) = Daemon::running(paths)? {
+        daemon.stop(&status)?;
+        out.push_str(&format!(
+            "stopped the running daemon (pid {})\n",
+            status.pid
+        ));
+    }
+    Ok(())
 }
 
 /// Default skill roots: `~/.claude/skills` and `~/.agents/skills` when their
@@ -101,37 +143,37 @@ pub fn skill_install(paths: &Paths, dirs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-pub fn setup(paths: &Paths, extra_manifest_dirs: &[PathBuf]) -> Result<String> {
+pub fn setup(paths: &Paths, port: Option<u16>) -> Result<String> {
     let mut out = String::new();
-    let exe = std::env::current_exe().context("locating the current executable")?;
-    let exe = exe.canonicalize().unwrap_or(exe);
+    // The daemon reads the pairing file only at start.
+    stop_daemon(paths, &mut out)?;
+
+    let pairing_path = paths.pairing_file();
+    let (pairing, outcome) = pairing::plan(pairing::read(&pairing_path), port)?;
 
     let ext_dir = paths.extension_dir();
     let ext_files = write_dir(&EXTENSION, &ext_dir)?;
+    pairing::write(&pairing_path, &pairing)?;
     out.push_str(&format!(
         "extension: {} ({} files)\n",
         ext_dir.display(),
         ext_files.len()
     ));
+    let what = match &outcome {
+        Outcome::Created => "created".to_string(),
+        Outcome::Kept => "kept the existing secret and port".to_string(),
+        Outcome::PortChanged { from } => format!("kept the secret, port changed from {from}"),
+        Outcome::Replaced { reason } => {
+            format!("the existing file was unusable ({reason}); wrote a new secret")
+        }
+    };
+    out.push_str(&format!(
+        "pairing: {} (port {}; {what})\n",
+        pairing_path.display(),
+        pairing.port
+    ));
 
-    let manifest = json!({
-        "name": HOST_NAME,
-        "description": "tab-triage native messaging host",
-        "path": exe,
-        "type": "stdio",
-        "allowed_origins": [allowed_origin()],
-    });
-    let text = serde_json::to_string_pretty(&manifest)? + "\n";
-    let dirs = manifest_dirs(paths, extra_manifest_dirs);
-    if dirs.is_empty() {
-        out.push_str("host manifest: no browser user data dir found; nothing written\n");
-    }
-    for dir in &dirs {
-        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let p = dir.join(manifest_file_name());
-        fs::write(&p, &text).with_context(|| format!("writing {}", p.display()))?;
-        out.push_str(&format!("host manifest: {}\n", p.display()));
-    }
+    remove_legacy_manifests(paths, &mut out)?;
 
     let skill_files = skill_install(paths, &[])?;
     if skill_files.is_empty() {
@@ -141,61 +183,52 @@ pub fn setup(paths: &Paths, extra_manifest_dirs: &[PathBuf]) -> Result<String> {
         out.push_str(&format!("skill: {}\n", f.display()));
     }
 
-    if exe.to_string_lossy().contains("/target/") {
-        out.push_str(&format!(
-            "\nwarning: the host manifest points at a build artifact ({}); \
-             it breaks when that build directory changes. Install the binary \
-             (e.g. `cargo install --path .`) and run setup again.\n",
-            exe.display()
-        ));
-    }
-
     out.push_str(&format!(
-        "\nManual step, once per browser profile:\n\
+        "\nManual steps, once per browser profile:\n\
          1. open chrome://extensions\n\
-         2. enable Developer mode\n\
-         3. click \"Load unpacked\" and choose {}\n",
-        ext_dir.display()
+         2. enable Developer mode (it must stay on)\n\
+         3. click \"Load unpacked\" and choose {}\n   \
+            (if tab-triage is already loaded, press its reload button instead)\n\
+         4. name the profile on the page that opens (\"Name this profile\")\n\
+         \n\
+         The extension connects to a daemon that tab-triage commands start on \
+         127.0.0.1:{}; the browser never starts a program.\n",
+        ext_dir.display(),
+        pairing.port
     ));
     Ok(out)
 }
 
-pub fn uninstall(paths: &Paths, extra_manifest_dirs: &[PathBuf]) -> Result<String> {
-    let mut removed = Vec::new();
-    for dir in manifest_dirs(paths, extra_manifest_dirs) {
-        let p = dir.join(manifest_file_name());
-        if remove_entry(&p)? {
-            removed.push(p);
-        }
-    }
+pub fn uninstall(paths: &Paths) -> Result<String> {
+    let mut out = String::new();
+    stop_daemon(paths, &mut out)?;
+    remove_legacy_manifests(paths, &mut out)?;
     let ext = paths.extension_dir();
     if remove_entry(&ext)? {
-        removed.push(ext);
+        out.push_str(&format!("removed {}\n", ext.display()));
     }
     for root in default_skill_roots(paths) {
         let p = root.join("tab-triage");
         if remove_entry(&p)? {
-            removed.push(p);
+            out.push_str(&format!("removed {}\n", p.display()));
         }
     }
-    if removed.is_empty() {
-        return Ok("nothing to remove\n".into());
+    if out.is_empty() {
+        out.push_str("nothing to remove\n");
     }
-    Ok(removed
-        .iter()
-        .map(|p| format!("removed {}\n", p.display()))
-        .collect())
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     struct TempHome(PathBuf);
     impl TempHome {
         fn new(tag: &str) -> Self {
-            let p = std::env::temp_dir()
-                .join(format!("tab-triage-install-{tag}-{}", std::process::id()));
+            // Short, so the daemon socket path stays under the unix limit.
+            let p = PathBuf::from(format!("/tmp/tti-{tag}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&p);
             fs::create_dir_all(&p).unwrap();
             Self(p)
@@ -245,28 +278,56 @@ mod tests {
         let h = TempHome::new("setup");
         let paths = h.paths();
         fs::create_dir_all(h.0.join(".agents")).unwrap();
-        let extra = h.0.join("custom-hosts");
-        let out = setup(&paths, std::slice::from_ref(&extra)).unwrap();
-        let manifest_path = extra.join("ca.jonfk.tab_triage.json");
-        assert!(out.contains(&manifest_path.display().to_string()), "{out}");
-        assert!(out.contains("Load unpacked"));
-        let m: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
-        assert_eq!(m["name"], "ca.jonfk.tab_triage");
-        assert_eq!(m["type"], "stdio");
-        assert_eq!(
-            m["allowed_origins"],
-            json!(["chrome-extension://ihmponcgnbngijahkglpbjdnlcgjiaah/"])
+        let legacy = legacy_manifests(&paths).remove(0);
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&legacy, "{}").unwrap();
+
+        let out = setup(&paths, Some(40001)).unwrap();
+        assert!(out.contains("Load unpacked"), "{out}");
+        assert!(out.contains("reload button"), "{out}");
+        assert!(out.contains("Name this profile"), "{out}");
+        assert!(out.contains("(port 40001; created)"), "{out}");
+        assert!(
+            out.contains(&format!(
+                "removed legacy native messaging host manifest {}",
+                legacy.display()
+            )),
+            "{out}"
         );
-        assert!(Path::new(m["path"].as_str().unwrap()).is_absolute());
+        assert!(!legacy.exists());
         assert!(paths.extension_dir().join("manifest.json").is_file());
         assert!(h.0.join(".agents/skills/tab-triage/SKILL.md").is_file());
+        let first = pairing::read(&paths.pairing_file()).unwrap().unwrap();
+        assert_eq!(first.port, 40001);
+        let mode = fs::metadata(paths.pairing_file())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
 
-        let out = uninstall(&paths, std::slice::from_ref(&extra)).unwrap();
-        assert!(out.contains("removed"), "{out}");
-        assert!(!manifest_path.exists());
+        // Rerunning keeps the secret and port, even though the extension
+        // directory is rewritten.
+        let out = setup(&paths, None).unwrap();
+        assert!(out.contains("kept the existing secret and port"), "{out}");
+        assert!(!out.contains("legacy"), "{out}");
+        assert_eq!(
+            pairing::read(&paths.pairing_file()).unwrap(),
+            Some(first.clone())
+        );
+        let out = setup(&paths, Some(40002)).unwrap();
+        assert!(out.contains("port changed from 40001"), "{out}");
+        let second = pairing::read(&paths.pairing_file()).unwrap().unwrap();
+        assert_eq!((second.port, second.secret), (40002, first.secret));
+
+        fs::write(&legacy, "{}").unwrap();
+        let out = uninstall(&paths).unwrap();
+        assert!(
+            out.contains("removed legacy native messaging host manifest"),
+            "{out}"
+        );
+        assert!(!legacy.exists());
         assert!(!paths.extension_dir().exists());
         assert!(!h.0.join(".agents/skills/tab-triage").exists());
-        assert_eq!(uninstall(&paths, &[extra]).unwrap(), "nothing to remove\n");
+        assert_eq!(uninstall(&paths).unwrap(), "nothing to remove\n");
     }
 }

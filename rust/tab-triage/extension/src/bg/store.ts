@@ -62,24 +62,26 @@ async function set(values: Record<string, unknown>): Promise<void> {
   await chrome.storage.local.set(values);
 }
 
+/** The stored instance, created on first use. Must run inside `serialize`. */
 export async function getInstance(): Promise<InstanceRecord> {
-  const inst = await get<InstanceRecord | null>(KEYS.instance, null);
-  if (inst) return inst;
-  const fresh: InstanceRecord = {
-    instanceId: crypto.randomUUID(),
-    name: null,
-    browser: null,
-    profileName: null,
-    profileCandidates: [],
-    hostVersion: null,
+  const stored = await get<Partial<InstanceRecord> | null>(KEYS.instance, null);
+  const inst: InstanceRecord = {
+    instanceId: typeof stored?.instanceId === "string" ? stored.instanceId : crypto.randomUUID(),
+    name: typeof stored?.name === "string" && stored.name ? stored.name : null,
+    browser: typeof stored?.browser === "string" ? stored.browser : null,
+    daemonVersion: typeof stored?.daemonVersion === "string" ? stored.daemonVersion : null,
   };
-  await set({ [KEYS.instance]: fresh });
-  return fresh;
+  // Writes a new record, and rewrites one with fields from older versions.
+  if (!stored || JSON.stringify(stored) !== JSON.stringify(inst)) await set({ [KEYS.instance]: inst });
+  return inst;
 }
 export async function putInstance(inst: InstanceRecord): Promise<void> {
   await set({ [KEYS.instance]: inst });
 }
 
+export async function getConnection(): Promise<ConnectionRecord | null> {
+  return get<ConnectionRecord | null>(KEYS.connection, null);
+}
 export async function putConnection(c: ConnectionRecord): Promise<void> {
   await set({ [KEYS.connection]: c });
 }

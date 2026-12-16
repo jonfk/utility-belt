@@ -1,5 +1,5 @@
 // Display helpers for the review page. No DOM, no browser APIs.
-import type { Action, Batch, Outcome } from "./types";
+import type { Action, Batch, ConnectionState, Outcome } from "./types";
 
 /** "just now", "5m", "3h", "34d", "5mo", "2y" — compact relative age. */
 export function shortAge(then: number, now: number): string {
@@ -104,4 +104,29 @@ export function byWho(b: Batch): string | null {
 /** Label for the accept button: "Accept" or "Accept 7 of 9". */
 export function acceptLabel(selected: number, total: number): string {
   return selected === total ? "Accept" : `Accept ${selected} of ${total}`;
+}
+
+/** The review page's connection indicator: a short label and a longer tooltip. */
+export function connectionLabel(state: ConnectionState): { label: string; title: string } {
+  switch (state) {
+    case "connected":
+      return {
+        label: "connected to tab-triage",
+        title: "Connected to the tab-triage daemon: an agent can reach this profile.",
+      };
+    case "connecting":
+      return { label: "connecting", title: "Connecting to the tab-triage daemon." };
+    case "daemon_not_running":
+      return {
+        label: "no agent connected right now; reviewing works without one",
+        title: "tab-triage is not running. The extension connects by itself when an agent starts it.",
+      };
+    case "not_paired":
+      return { label: "not set up", title: "Run tab-triage setup and load the extension from the folder it prints." };
+    case "auth_failed":
+      return {
+        label: "pairing mismatch",
+        title: "The pairing secret does not match. Run tab-triage setup, then reload the extension.",
+      };
+  }
 }

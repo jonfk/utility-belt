@@ -1,5 +1,5 @@
-// One dispatcher for every protocol method, for both the agent (native port)
-// and the user (review page). The actor decides `resolvedBy`.
+// One dispatcher for every protocol method, for both the agent (relayed by the
+// daemon) and the user (review page). The actor decides `resolvedBy`.
 import {
   assertPending,
   canUndo,
@@ -25,7 +25,7 @@ import { RpcError } from "../lib/types";
 import { bootId } from "./boot";
 import { checkSupported, executeBatch, undoBatch } from "./execute";
 import { historyFor } from "./history";
-import { sendEvent } from "./native";
+import { isConnected, request, sendEvent } from "./link";
 import {
   currentOf,
   expirePending,
@@ -76,10 +76,8 @@ export async function dispatch(method: string, rawParams: unknown, actor: Actor)
   try {
     const p = asParams(rawParams);
     switch (method) {
-      case "whoami":
-        return await whoami();
       case "instance.rename":
-        return await rename(p);
+        return await rename(p, actor);
       case "snapshot":
         return await snapshot();
       case "bookmarks":
@@ -123,23 +121,24 @@ export async function dispatch(method: string, rawParams: unknown, actor: Actor)
 
 // ----------------------------------------------------------------- instance
 
-async function whoami() {
-  const inst = await serialize(getInstance);
-  return {
-    instanceId: inst.instanceId,
-    name: inst.name,
-    browser: inst.browser,
-    profileName: inst.profileName,
-    extensionVersion: chrome.runtime.getManifest().version,
-    hostVersion: inst.hostVersion,
-    pid: null,
-  };
-}
-
-async function rename(p: Params) {
+/**
+ * Names the instance. From the review page, a connected instance first asks
+ * the daemon whether another connected instance has the name; a rename relayed
+ * from the CLI was already checked by the daemon.
+ */
+async function rename(p: Params, actor: Actor) {
   const raw = optString(p, "name");
   const name = raw === undefined ? "" : slugify(raw);
   if (!name) throw new RpcError("invalid_params", "name must contain at least one letter or digit");
+  if (actor === "user" && isConnected()) {
+    const current = (await serialize(getInstance)).name;
+    if (name !== current && !(await nameAvailable(name))) {
+      throw new RpcError(
+        "invalid_params",
+        `Another connected browser profile is already named “${name}”. Choose a different name.`,
+      );
+    }
+  }
   await serialize(async () => {
     const inst = await getInstance();
     inst.name = name;
@@ -147,6 +146,17 @@ async function rename(p: Params) {
   });
   sendEvent({ event: "renamed", name });
   return { name };
+}
+
+/** Asks the daemon; a daemon that does not answer in time does not block naming. */
+async function nameAvailable(name: string): Promise<boolean> {
+  try {
+    const res = (await request("name.check", { name })) as { available?: unknown } | null;
+    return res?.available !== false;
+  } catch (e) {
+    console.warn("tab-triage: name.check failed; accepting the name", e);
+    return true;
+  }
 }
 
 // ----------------------------------------------------------------- snapshot

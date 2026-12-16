@@ -203,12 +203,17 @@ select {
 .conn-connected::before {
   background: var(--ok);
 }
-.conn-host_not_installed::before {
-  background: var(--danger);
-}
-.conn-reconnecting::before,
 .conn-connecting::before {
   background: var(--warn);
+}
+/* conn-daemon_not_running keeps the muted dot: no agent is the normal state. */
+.conn-not_paired,
+.conn-auth_failed {
+  color: var(--danger);
+}
+.conn-not_paired::before,
+.conn-auth_failed::before {
+  background: var(--danger);
 }
 .picker {
   display: inline-flex;
@@ -229,6 +234,15 @@ select {
   border-left: 3px solid var(--danger);
   background: var(--panel);
   border-radius: 6px;
+}
+.banner code,
+.naming code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
 }
 
 /* ------------------------------------------------------------------ main */
@@ -252,17 +266,20 @@ main {
   gap: 8px;
   flex-wrap: wrap;
 }
-.choices {
-  margin-top: 8px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.naming-title {
+  font-weight: 600;
 }
-.chip {
-  border-radius: 999px;
-  padding: 1px 10px;
+.naming-form input {
+  width: 16em;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.naming-help {
+  margin: 6px 0 0;
+}
+.naming-error {
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-weight: 600;
 }
 
 .section {

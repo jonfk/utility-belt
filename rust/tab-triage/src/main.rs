@@ -1,17 +1,18 @@
 //! tab-triage: lets a terminal agent read and organize browser tabs through a
-//! Chrome extension. One binary, two modes: the native messaging host (when
-//! the browser starts it with a `chrome-extension://` origin) and the CLI.
+//! Chrome extension. One binary: the CLI, and the daemon it starts
+//! (`tab-triage daemon run`) that every profile's extension connects to.
 
 mod actions;
+mod auth;
 mod cli;
 mod client;
+mod daemon;
 mod format;
-mod framing;
-mod host;
 mod install;
 mod model;
+mod pairing;
 mod paths;
-mod profile;
+mod slug;
 mod snapshot_cache;
 
 use std::process::ExitCode;
@@ -19,18 +20,6 @@ use std::process::ExitCode;
 use clap::Parser;
 
 fn main() -> ExitCode {
-    let is_host = std::env::args_os()
-        .nth(1)
-        .is_some_and(|a| a.to_string_lossy().starts_with("chrome-extension://"));
-    if is_host {
-        return match host::run() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("tab-triage host: {e:#}");
-                ExitCode::FAILURE
-            }
-        };
-    }
     let cli = cli::Cli::parse();
     match cli::run(cli) {
         Ok(()) => ExitCode::SUCCESS,

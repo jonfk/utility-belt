@@ -88,6 +88,32 @@ pub fn save(paths: &Paths, instance_id: &str, cache: &SnapshotCache) -> Result<(
 }
 
 /// The cache for an instance, if a snapshot of it was taken and is readable.
+/// How long after its last snapshot an instance still counts as in use.
+const RECENT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// Ids of the instances snapshotted in the last week: the profiles the user
+/// is working with, which a command that names no instance waits for after a
+/// daemon start.
+pub fn recent_instances(paths: &Paths) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(paths.snapshots_dir()) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < RECENT)
+        })
+        .filter_map(|e| {
+            let p = e.path();
+            (p.extension()? == "json").then(|| p.file_stem()?.to_str().map(str::to_string))?
+        })
+        .collect()
+}
+
 pub fn load(paths: &Paths, instance_id: &str) -> Option<SnapshotCache> {
     let text = std::fs::read(cache_path(paths, instance_id)?).ok()?;
     serde_json::from_slice(&text).ok()

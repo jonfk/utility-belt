@@ -5,84 +5,177 @@ The contract between the three parts of tab-triage. The Rust side
 change it first, then both sides.
 
 ```
-agent ──runs──▶ tab-triage CLI ──unix socket──▶ native host ──native messaging──▶ extension
-                 (Rust)            (NDJSON)       (same Rust binary,   (length-prefixed     (MV3 service worker
-                                                   spawned by browser)  JSON)                + review page)
+agent ──runs──▶ tab-triage CLI ──unix socket──▶ daemon ◀──WebSocket, 127.0.0.1──── extension
+                 (Rust)            (NDJSON)      (same Rust binary,  (JSON text frames)  (MV3 service worker
+                                                  started by the CLI)                     + review page, one per profile)
 ```
 
 - One **instance** = one extension install in one browser profile.
-- Each instance's service worker calls `chrome.runtime.connectNative`, which
-  makes the browser spawn one **native host** process. The host opens one unix
-  socket. The CLI finds instances by listing sockets.
+- One **daemon** serves every instance. The CLI starts it on first use; the
+  browser never starts a program. Each instance's service worker connects out
+  to the daemon over WebSocket and retries while no daemon is listening.
 - All state (sessions, batches, journal, ledger) lives in the extension's
-  `chrome.storage.local`. The host is a relay and holds nothing durable. The
-  review page works with no CLI and no agent running.
+  `chrome.storage.local`. The daemon is a relay and holds nothing durable. The
+  review page works with no CLI, no daemon and no agent running.
+- The daemon reads no browser files. An instance is identified by what its
+  extension says: a random `instanceId` and the name the user typed.
 
 ## Identity
 
 | Thing | Value |
 | --- | --- |
 | Extension ID (fixed by `key` in the manifest) | `ihmponcgnbngijahkglpbjdnlcgjiaah` |
-| Native host name | `ca.jonfk.tab_triage` |
-| Allowed origin | `chrome-extension://ihmponcgnbngijahkglpbjdnlcgjiaah/` |
-| Socket directory | `~/.local/state/tab-triage/run/` (mode `0700`) |
-| Socket file | `<host pid>.sock` (mode `0600`) |
+| Allowed WebSocket origin | `chrome-extension://ihmponcgnbngijahkglpbjdnlcgjiaah` |
 | Unpacked extension directory | `~/.local/share/tab-triage/extension/` |
+| Pairing file | `~/.local/share/tab-triage/extension/pairing.json` (mode `0600`) |
+| Default port | `47821`, on `127.0.0.1` only |
+| WebSocket URL | `ws://127.0.0.1:<port>/link` |
+| State directory | `~/.local/state/tab-triage/` |
+| Daemon socket | `~/.local/state/tab-triage/run/daemon.sock` (mode `0600`, directory `0700`) |
+| Daemon log | `~/.local/state/tab-triage/daemon.log` |
 | Context files | `~/.config/tab-triage/AGENTS.md`, `~/.config/tab-triage/<instance>/AGENTS.md`, `~/.config/tab-triage/<instance>/MEMORY.md` |
 
-The browser starts the host as `<binary> chrome-extension://<id>/ [...]`.
-The binary runs as the native host when its first argument starts with
-`chrome-extension://`, and as the CLI otherwise.
+## Pairing file
+
+```json
+{"port": 47821, "secret": "<64 hex chars: 32 random bytes>"}
+```
+
+`tab-triage setup` writes it into the unpacked extension directory, the one
+place both sides can read: the daemon as a file, the extension with
+`fetch(chrome.runtime.getURL("pairing.json"), {cache: "no-store"})`. It is not
+a web-accessible resource, so pages cannot read it. `setup` keeps an existing
+secret and port; `setup --port <n>` changes the port. The extension reads the
+file before every connection attempt, so a changed file needs no reload. The
+daemon reads it once at start; `setup` stops a running daemon.
+
+## Daemon lifecycle
+
+- `tab-triage daemon run` runs it in the foreground. Any CLI command that needs
+  the daemon and finds no live socket starts `daemon run` detached (own
+  session, output appended to the daemon log) and waits for the socket.
+- At start the daemon binds the TCP port first, then the socket. A second
+  daemon fails on the port and exits; the port is the lock.
+- It exits after 30 minutes with no CLI request in flight or received
+  (`TAB_TRIAGE_IDLE_SECS` overrides, for tests), and on `daemon.stop`,
+  SIGTERM, SIGINT or SIGHUP. On exit it removes the socket.
+- A sleeping service worker only retries on its 30-second alarm, so after a
+  daemon start an instance can take that long to appear. While the daemon has
+  been up for less than 35 seconds (`daemon.status` reports `uptimeMs`), the
+  CLI therefore waits for the instance it wants. With `--instance`, that is an
+  instance the value could select. Without it, the choice is implicit, so the
+  CLI waits for at least one instance and for every instance it took a
+  snapshot of in the last week; otherwise a command would silently go to
+  whichever profile connected first.
 
 ## Framing
 
-**Native messaging (host ⇄ extension).** Standard Chrome framing: a 4-byte
-length in native byte order, then that many bytes of UTF-8 JSON. Host → browser
-messages must stay under 1 MB; browser → host may be up to 64 MiB. All large
-payloads (snapshots, page text) flow browser → host, so no chunking is needed.
-The host must never write anything else to stdout; diagnostics go to stderr.
+**WebSocket (daemon ⇄ extension).** Each message is one JSON text frame. No
+size limit is imposed by the protocol; the daemon accepts messages up to
+64 MiB. The daemon rejects the upgrade (HTTP 403) unless the `Origin` header is
+the allowed origin and the path is `/link`.
 
-**Socket (CLI ⇄ host).** One request per connection. The CLI writes one line of
-JSON, the host writes one line of JSON back and closes. No timeout on the host
-side: `wait` requests are held open for minutes.
+**Socket (CLI ⇄ daemon).** One request per connection. The CLI writes one line
+of JSON, the daemon writes one line of JSON back and closes. No timeout on the
+daemon side: `wait` requests are held open for minutes.
+
+## Handshake
+
+Both sides prove they hold the pairing secret before anything else is said, so
+the secret never crosses the connection and the extension knows it is not
+handing tab data to some other program on that port.
+
+`key` is the 32 secret bytes (the hex decoded). Nonces are 32 hex chars (16
+random bytes). `HMAC` is HMAC-SHA-256, written as lowercase hex. The message is
+the UTF-8 of the label, then the two nonces as written, joined by `:`.
+
+1. extension → daemon: `{"event": "auth.hello", "nonce": "<clientNonce>"}`
+2. daemon → extension: `{"event": "auth.challenge", "nonce": "<serverNonce>", "proof": HMAC(key, "tab-triage/daemon/v1:<clientNonce>:<serverNonce>")}`
+3. The extension checks the proof and closes the socket if it is wrong
+   (connection state `auth_failed`). Otherwise extension → daemon:
+   `{"event": "auth.proof", "proof": HMAC(key, "tab-triage/extension/v1:<clientNonce>:<serverNonce>")}`
+4. The daemon checks the proof in constant time and closes the socket if it is
+   wrong. Any other message before step 4 succeeds closes the socket. A
+   handshake not finished within 10 seconds is closed.
+
+Then the extension sends `hello` and the daemon answers `welcome`.
+
+Test vector, asserted by both sides' unit tests:
+
+| | |
+| --- | --- |
+| secret | `000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f` |
+| clientNonce | `00112233445566778899aabbccddeeff` |
+| serverNonce | `ffeeddccbbaa99887766554433221100` |
+| daemon proof | `06c9fbadb1b44f89b60190981c340cb65724a8662114f8f778288b9114129783` |
+| extension proof | `09a38fc6cee5d56c6fe1037bddfd45a92b04cc306553671fbf6ac21ebf7b6700` |
 
 ## Messages
 
-Request (CLI → host → extension): `{"id": <number>, "method": "<name>", "params": {…}}`
+Request (CLI → daemon): `{"id": <number>, "method": "<name>", "instance": "<instanceId>", "params": {…}}`
 
-Response: `{"id": <number>, "result": <any>}` or
-`{"id": <number>, "error": {"code": "<code>", "message": "<text>"}}`
+Relayed request (daemon → extension): `{"id": <number>, "method": "<name>", "params": {…}}`
 
-The CLI may send any `id`; the host rewrites ids on the native channel so that
-concurrent clients don't collide, and restores the client's id in the reply.
+Response: `{"id": <id>, "result": <any>}` or
+`{"id": <id>, "error": {"code": "<code>", "message": "<text>"}}`
+
+The daemon rewrites ids on each WebSocket so that concurrent clients don't
+collide, and restores the client's id in the reply. `instance` is required for
+every relayed method and absent for the `daemon.*` methods.
+
+The extension may also send requests to the daemon, with a **string** id
+(`"x1"`, `"x2"`, …) so they cannot be mistaken for the daemon's numeric ids.
+Either side tells a request (has `method`) from a response (has `result` or
+`error`) from an event (has `event`).
 
 Events have no `id`:
 
-- extension → host, once per connection, first message:
-  `{"event": "hello", "instanceId": "<uuid>", "name": "<name or null>", "extensionVersion": "0.1.0", "email": "<signed-in email or null>", "userAgent": "<navigator.userAgent>"}`
-- host → extension, in reply:
-  `{"event": "welcome", "hostVersion": "0.1.0", "browser": "Google Chrome", "profileName": "<detected or null>", "profileCandidates": ["work", "personal"], "suggestedName": "work", "reload": false, "diskVersion": "0.1.0"}`
-  - `profileName` is set when the host could tell which profile it runs in.
-    The extension uses it as the default instance name when none is stored.
-  - `suggestedName` is the slug of `profileName`, made unique among the
-    instances connected right now: if another instance already has that name
-    the browser is appended (`personal-brave`), then a number. Null when
-    `profileName` is null. Two instances must not share a name, because the
-    name addresses the instance and names its context directory.
-  - `profileCandidates` is every profile name of that browser; the review page
-    offers them when `profileName` is null and no name is stored.
+- extension → daemon, first message after the handshake:
+  `{"event": "hello", "instanceId": "<uuid>", "name": "<name or null>", "extensionVersion": "0.2.0", "browser": "<Google Chrome | Brave | Microsoft Edge | Chromium | … or null>"}`
+  - `browser` is what the extension can tell about itself (`navigator.brave`,
+    `navigator.userAgentData.brands`). It is a label for listings only.
+  - A second connection with the same `instanceId` replaces the first, which
+    the daemon closes.
+- daemon → extension, in reply:
+  `{"event": "welcome", "daemonVersion": "0.2.0", "reload": false, "diskVersion": "0.2.0"}`
   - `diskVersion` is the version in the unpacked extension's manifest on disk
     (null if unreadable). `reload: true` means it differs from the running
     extension's version; the extension then calls `chrome.runtime.reload()`,
     once per `diskVersion` (it remembers the last one it reloaded for), so an
     extension loaded from some other directory cannot loop.
-  - The host may send `welcome` again on the same connection. Right after the
-    extension is first loaded the browser has not yet written the files that
-    profile detection reads, so the host retries for about a minute and sends
-    a second `welcome` once `profileName` is known. The extension handles each
-    `welcome` the same way.
-- extension → host, whenever the instance name changes:
+- extension → daemon, whenever the instance name changes:
   `{"event": "renamed", "name": "<name>"}`
+- daemon → extension every 20 seconds: `{"event": "ping"}`; the extension
+  answers `{"event": "pong"}`. The traffic keeps the service worker awake for
+  as long as the daemon runs, so a held `wait` is not cut off. The daemon drops
+  a connection that has not answered for 60 seconds.
+
+### Naming an instance
+
+An instance has no name until the user gives it one: on the review page (a
+"Name this profile" field, shown while unnamed; the page opens by itself when
+the extension is first installed) or with `tab-triage rename <name>`. The
+extension slugs the name: lowercase, `[a-z0-9-]`, other runs → `-`.
+
+Two instances must not share a name, because the name addresses the instance
+and names its context directory:
+
+- `instance.rename` from the CLI: the daemon answers `invalid_params` itself,
+  without relaying, when another connected instance has that name (after
+  slugging).
+- From the review page: when connected, the extension first asks the daemon
+  `name.check` and refuses the name if it is taken. When not connected it
+  accepts the name.
+- Names given while apart can still collide. `tab-triage instances` says so,
+  and the CLI then only accepts an instance id prefix for those instances.
+
+An unnamed instance works (it is addressed by id prefix, or implicitly when it
+is the only one) but has no per-instance context files.
+
+### Extension → daemon methods
+
+- `name.check` `{name}` → `{"name": "<slug>", "available": boolean}`. `available` is false when
+  another connected instance has that name.
 
 ### Error codes
 
@@ -90,26 +183,40 @@ Events have no `id`:
 `not_loaded` (content of an unloaded tab without `load`), `stale` (a submitted
 batch names a tab that is not what the caller last saw), `not_pending`
 (resolving a batch that isn't pending), `unsupported` (browser lacks the API,
-e.g. tab groups), `extension_disconnected` (host-generated), `internal`.
+e.g. tab groups), `extension_disconnected` (daemon-generated: the named
+instance is not connected, or it went away before answering), `internal`.
 
 ## Methods
 
-`whoami` is answered by the host (`extension_disconnected` until the extension
-has said `hello`). Everything else is relayed to the extension.
+The `daemon.*` methods are answered by the daemon. Everything else is relayed
+to the instance named in the request.
 
-The review page calls the same methods through `chrome.runtime.sendMessage`;
+The review page calls the relayed methods through `chrome.runtime.sendMessage`;
 its calls are attributed to the user, and it alone may call `session.done`.
 
-### `whoami` → Instance
+### `daemon.status` → Status
 
 ```json
-{"instanceId": "…", "name": "work", "browser": "Google Chrome", "profileName": "work",
- "extensionVersion": "0.1.0", "hostVersion": "0.1.0", "pid": 1234}
+{"version": "0.2.0", "pid": 1234, "port": 47821, "uptimeMs": 5210, "idleExitMs": 1800000,
+ "instances": [Instance]}
 ```
+
+**Instance**
+
+```json
+{"instanceId": "…", "name": "work" | null, "browser": "Google Chrome" | null,
+ "extensionVersion": "0.2.0", "connectedAt": 1797430000000}
+```
+
+Only instances that have finished the handshake and said `hello` are listed.
+
+### `daemon.stop` → `{}`
+
+The daemon answers, then exits.
 
 ### `instance.rename` `{name}` → `{name}`
 
-Name is slugged by the extension: lowercase, `[a-z0-9-]`, other runs → `-`.
+See "Naming an instance".
 
 ### `snapshot` `{}` → Snapshot
 

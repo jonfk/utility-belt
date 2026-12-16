@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { acceptLabel, describeAction, outcomeLabel, shortAge } from "../src/lib/format";
+import { acceptLabel, connectionLabel, describeAction, outcomeLabel, shortAge } from "../src/lib/format";
 
 test("shortAge", () => {
   const now = 10_000_000_000;
@@ -37,4 +37,10 @@ test("outcomeLabel flags changed tabs", () => {
   expect(outcomeLabel("skipped_changed", null)).toBe("changed since proposed");
   expect(outcomeLabel("done", null)).toBeNull();
   expect(outcomeLabel("error", "boom")).toBe("error: boom");
+});
+
+test("connectionLabel: no daemon reads as normal", () => {
+  expect(connectionLabel("daemon_not_running").label).toBe("no agent connected right now; reviewing works without one");
+  expect(connectionLabel("not_paired").title).toMatch(/tab-triage setup/);
+  expect(connectionLabel("auth_failed").title).toMatch(/tab-triage setup.*reload the extension/);
 });

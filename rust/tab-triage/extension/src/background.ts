@@ -1,4 +1,4 @@
-// tab-triage service worker: native connection, RPC dispatch, ledger, expiry, badge.
+// tab-triage service worker: daemon link, RPC dispatch, ledger, expiry, badge.
 import { markBrowserRestart, retargetTabId } from "./lib/batches";
 import {
   ledgerOnActivated,
@@ -11,7 +11,7 @@ import {
 } from "./lib/snapshot";
 import type { Ledger, RpcRequestMessage, RpcResponseMessage } from "./lib/types";
 import { boot, bootId } from "./bg/boot";
-import { connect, setDispatcher, toWireError } from "./bg/native";
+import { connect, setDispatcher, toWireError } from "./bg/link";
 import { dispatch, openReview } from "./bg/rpc";
 import {
   expirePending,
@@ -29,6 +29,11 @@ import {
 import { checkWaiters } from "./bg/waiters";
 
 const TICK_ALARM = "tab-triage-tick";
+/**
+ * Retries the daemon link every 30 s. It is what wakes a sleeping worker; the
+ * backoff timers only run while the worker is alive anyway.
+ */
+const LINK_ALARM = "tab-triage-link";
 
 // Exposed for debugging and smoke tests from the worker console.
 (globalThis as Record<string, unknown>).tabTriage = { dispatch };
@@ -198,26 +203,30 @@ async function detectRestart(): Promise<void> {
   await handleBrowserStartup();
 }
 
-function ensureAlarm(): void {
+function ensureAlarms(): void {
   void chrome.alarms.get(TICK_ALARM).then((a) => {
     if (!a) void chrome.alarms.create(TICK_ALARM, { periodInMinutes: 1 });
+  });
+  void chrome.alarms.get(LINK_ALARM).then((a) => {
+    if (!a) void chrome.alarms.create(LINK_ALARM, { periodInMinutes: 0.5 });
   });
 }
 
 chrome.runtime.onStartup.addListener(() => {
-  ensureAlarm();
+  ensureAlarms();
   connect();
   void handleBrowserStartup().catch((e) => console.warn("startup handling failed", e));
 });
-chrome.runtime.onInstalled.addListener(() => {
-  ensureAlarm();
+chrome.runtime.onInstalled.addListener((details) => {
+  ensureAlarms();
   connect();
   scheduleBadge();
+  // A first install shows the review page, where the person names this profile.
+  if (details.reason === "install") void openReview().catch((e) => console.warn("opening the review page failed", e));
 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name !== TICK_ALARM) return;
-  connect(true);
-  void serialize(() => expirePending("timeout", Date.now()));
+  if (alarm.name === LINK_ALARM) connect();
+  else if (alarm.name === TICK_ALARM) void serialize(() => expirePending("timeout", Date.now()));
 });
 
 chrome.action.onClicked.addListener(() => void openReview());
@@ -240,12 +249,12 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
 
 // -------------------------------------------------------------- startup
 
-/** After a self-reload (see native.ts) the review page that was open comes back. */
+/** After a self-reload (see link.ts) the review page that was open comes back. */
 async function reopenReviewAfterReload(): Promise<void> {
   if (await takeReopenReview()) await openReview();
 }
 
-ensureAlarm();
+ensureAlarms();
 void serialize(getInstance);
 void detectRestart().catch((e) => console.warn("restart detection failed", e));
 void reopenReviewAfterReload().catch((e) => console.warn("reopening the review page failed", e));

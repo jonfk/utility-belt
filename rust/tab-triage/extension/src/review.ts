@@ -1,7 +1,16 @@
 // Review page: the person's view of sessions, proposals and what the agent did.
 import { isGroupLevel, jsonEqual } from "./lib/batches";
 import { folderPaths } from "./lib/bookmarks";
-import { acceptLabel, byWho, describeAction, outcomeLabel, plural, shortAge, statusLabel } from "./lib/format";
+import {
+  acceptLabel,
+  byWho,
+  connectionLabel,
+  describeAction,
+  outcomeLabel,
+  plural,
+  shortAge,
+  statusLabel,
+} from "./lib/format";
 import { slugify } from "./lib/slug";
 import {
   COLORS,
@@ -69,6 +78,8 @@ const state = {
   focusedCard: null as string | null,
   focusedRow: new Map<string, number>(),
   renaming: false,
+  /** Why the last name typed in the naming panel was refused. */
+  namingError: null as string | null,
 };
 
 function draftFor(b: Batch): Draft {
@@ -208,24 +219,15 @@ function renderHeader(): void {
       ),
     );
   }
-  const bits: string[] = [];
-  if (inst?.browser) bits.push(inst.browser);
-  if (inst?.profileName) bits.push(`profile ${inst.profileName}`);
-  $("#browser-info").textContent = bits.join(" · ");
+  $("#browser-info").textContent = inst?.browser ?? "";
 
   const conn = state.connection?.state ?? "connecting";
-  const label =
-    conn === "connected"
-      ? "connected to host"
-      : conn === "host_not_installed"
-        ? "host not installed"
-        : conn === "reconnecting"
-          ? "reconnecting"
-          : "connecting";
+  const { label, title } = connectionLabel(conn);
   const connEl = $("#connection");
   connEl.className = `conn conn-${conn}`;
   connEl.textContent = label;
-  connEl.title = state.connection?.lastError ?? "";
+  const lastError = state.connection?.lastError;
+  connEl.title = lastError ? `${title}\n${lastError}` : title;
 
   const picker = $<HTMLSelectElement>("#session-picker");
   const viewing = state.session?.id ?? "";
@@ -254,8 +256,34 @@ function renderHeader(): void {
   undoAll.disabled = !s || !s.batches.some((b) => (b.status === "applied" || b.status === "accepted") && b.undoable);
   $("#readonly-note").hidden = !s || isCurrent;
 
-  const banner = $("#host-banner");
-  banner.hidden = conn !== "host_not_installed";
+  renderLinkBanner(conn);
+}
+
+const code = (text: string): HTMLElement => h("code", {}, text);
+
+/** Explains the two connection states the person has to fix; the others need no banner. */
+function renderLinkBanner(conn: ConnectionRecord["state"]): void {
+  const banner = $("#link-banner");
+  if (banner.dataset.state === conn) return;
+  banner.dataset.state = conn;
+  if (conn === "not_paired") {
+    banner.replaceChildren(
+      h("strong", {}, "This extension is not set up yet, "),
+      "so no agent can reach this profile. Run ",
+      code("tab-triage setup"),
+      " and load the extension from the folder it prints (Load unpacked on the extensions page). Reviewing works without it.",
+    );
+  } else if (conn === "auth_failed") {
+    banner.replaceChildren(
+      h("strong", {}, "The pairing secret does not match "),
+      "the running tab-triage, so this extension will not talk to it. Run ",
+      code("tab-triage setup"),
+      ", then reload the extension on the extensions page.",
+    );
+  } else {
+    banner.replaceChildren();
+  }
+  banner.hidden = banner.childElementCount === 0;
 }
 
 function startRename(): void {
@@ -292,55 +320,86 @@ async function rename(name: string): Promise<void> {
     const res = await rpc<{ name: string }>("instance.rename", { name });
     toast(`Renamed to ${res.name}`, "info");
   } catch (e) {
-    toast((e as Error).message);
+    toast(`Not renamed: ${(e as Error).message}`);
   }
 }
 
+/** The "Name this profile" panel, shown while the instance has no name. */
 function renderNaming(): void {
   const el = $("#naming");
   const inst = state.instance;
   if (!inst || inst.name) {
     el.hidden = true;
     el.replaceChildren();
+    state.namingError = null;
     return;
   }
   if (!el.hidden && el.childElementCount > 0) return; // keep the form the person may be typing in
   el.hidden = false;
-  const suggested = inst.profileName ? slugify(inst.profileName) : "";
   const input = h("input", {
     type: "text",
+    id: "naming-input",
     name: "name",
-    value: suggested,
     placeholder: "e.g. work or personal",
-    "aria-label": "Instance name",
+    autocomplete: "off",
     spellcheck: "false",
+    "aria-describedby": "naming-preview naming-error",
+  });
+  const preview = h("span", { id: "naming-preview", class: "naming-preview muted" });
+  const save = h("button", { type: "submit", class: "primary" }, "Save");
+  const error = h("p", { id: "naming-error", class: "naming-error", role: "alert", hidden: true });
+  const update = () => {
+    const slug = slugify(input.value);
+    preview.replaceChildren(
+      ...(input.value.trim() === ""
+        ? []
+        : slug
+          ? ["saved as ", h("code", {}, slug)]
+          : ["use at least one letter or digit"]),
+    );
+    save.disabled = !slug;
+    error.hidden = !state.namingError;
+    error.textContent = state.namingError ?? "";
+  };
+  input.addEventListener("input", () => {
+    state.namingError = null;
+    update();
   });
   const form = h(
     "form",
     { class: "naming-form" },
-    h("label", {}, "Name this browser profile so your agent can tell it apart: "),
+    h("label", { for: "naming-input", class: "naming-title" }, "Name this profile"),
     input,
-    h("button", { type: "submit", class: "primary" }, "Save name"),
+    preview,
+    save,
   );
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (input.value.trim()) void rename(input.value.trim());
+    const value = input.value.trim();
+    if (!slugify(value) || save.disabled) return;
+    save.disabled = true;
+    void rpc<{ name: string }>("instance.rename", { name: value }).then(
+      (res) => {
+        state.namingError = null;
+        toast(`Named this profile ${res.name}`, "info");
+      },
+      (err: unknown) => {
+        state.namingError = (err as Error).message;
+        update();
+        input.focus();
+      },
+    );
   });
-  const candidates = inst.profileName ? [] : inst.profileCandidates;
-  const choices =
-    candidates.length > 0
-      ? h(
-          "div",
-          { class: "choices" },
-          h("span", { class: "muted" }, "Profiles in this browser: "),
-          ...candidates.map((c) => {
-            const b = h("button", { type: "button", class: "chip" }, c);
-            b.addEventListener("click", () => void rename(c));
-            return b;
-          }),
-        )
-      : null;
-  el.replaceChildren(form, choices ?? "");
+  el.replaceChildren(
+    form,
+    h(
+      "p",
+      { class: "naming-help muted" },
+      "Your agent uses the name to tell this browser profile apart from others, and to keep notes for it. Lowercase letters, digits and dashes.",
+    ),
+    error,
+  );
+  update();
 }
 
 // ----------------------------------------------------------------- cards

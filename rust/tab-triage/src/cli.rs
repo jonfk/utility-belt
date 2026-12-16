@@ -9,7 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::actions::{self, ActionCmd};
-use crate::client::{self, Instance, RpcError};
+use crate::client::{self, Daemon, InstanceInfo, RpcError, Status};
+use crate::daemon;
 use crate::format::{self, ContextFile, SnapshotHeader, now_ms};
 use crate::install;
 use crate::model::{Batch, BookmarkNode, Content, Session, SessionSummary, Snapshot, WaitResult};
@@ -19,11 +20,14 @@ use crate::snapshot_cache::{self, SnapshotCache};
 /// Read and organize browser tabs through the tab-triage extension.
 ///
 /// Each browser profile with the extension loaded is one instance. Commands
-/// talk to the only connected instance, or the one named by --instance.
+/// talk to the only connected instance, or the one named by --instance. The
+/// first command starts a background daemon (`tab-triage daemon run`) that
+/// every profile's extension connects to; it exits after 30 idle minutes.
 #[derive(Debug, Parser)]
 #[command(name = "tab-triage", version, about, long_about)]
 pub struct Cli {
-    /// Instance to talk to: exact name, or a unique prefix of a name or id.
+    /// Instance to talk to: exact name, or a unique prefix of a name or id
+    /// (instances that share a name: id prefix only).
     #[arg(short, long, global = true, env = "TAB_TRIAGE_INSTANCE")]
     pub instance: Option<String>,
 
@@ -39,7 +43,7 @@ pub struct Cli {
 pub enum Command {
     /// List connected instances.
     Instances,
-    /// Rename the selected instance.
+    /// Name the selected instance (names are unique among connected instances).
     Rename { name: String },
     /// Print every window, group and tab, plus preferences and memory.
     Snapshot,
@@ -109,19 +113,20 @@ pub enum Command {
     },
     /// Open the review page in the browser.
     Review,
-    /// Print the socket, extension and context file locations.
+    /// Print the daemon, extension and context file locations.
     Paths,
-    /// Install the extension files, native host manifests and skill.
+    /// Install the extension files, pairing file and skill.
     Setup {
-        /// Extra directory to write the native host manifest into (repeatable).
-        #[arg(long, value_name = "DIR")]
-        manifest_dir: Vec<PathBuf>,
+        /// Port on 127.0.0.1 for the daemon (default: keep the current one, or 47821).
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
     },
-    /// Remove the host manifests, extension files and installed skills.
-    Uninstall {
-        /// Extra manifest directory used with `setup --manifest-dir` (repeatable).
-        #[arg(long, value_name = "DIR")]
-        manifest_dir: Vec<PathBuf>,
+    /// Stop the daemon and remove the extension files and installed skills.
+    Uninstall,
+    /// Run, inspect or stop the daemon the extensions connect to.
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCmd,
     },
     /// Install or print the agent skill.
     Skill {
@@ -139,6 +144,16 @@ pub enum SessionCmd {
     },
     /// Show a session and its batches (default: the current one).
     Show { session_id: Option<String> },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonCmd {
+    /// Run the daemon in the foreground (other commands start it as needed).
+    Run,
+    /// Show the running daemon and its connected instances.
+    Status,
+    /// Stop the running daemon.
+    Stop,
 }
 
 #[derive(Debug, Subcommand)]
@@ -179,14 +194,31 @@ struct Ctx {
 }
 
 impl Ctx {
-    fn select(&self) -> Result<Instance> {
-        let all = client::discover(&self.paths);
-        client::select(&all, self.instance.as_deref()).cloned()
+    /// The daemon (started if needed), once the instance this command wants
+    /// had its chance to connect.
+    fn connect(&self) -> Result<(Daemon, Status)> {
+        let (daemon, status) = Daemon::ensure(&self.paths)?;
+        if status.version != VERSION {
+            eprintln!(
+                "note: the running daemon is version {}, this CLI is {VERSION}; \
+                 `tab-triage daemon stop` lets the next command start a matching one",
+                status.version
+            );
+        }
+        let recent = snapshot_cache::recent_instances(&self.paths);
+        let status = daemon.wait_for(status, self.instance.as_deref(), &recent)?;
+        Ok((daemon, status))
     }
 
-    fn call(&self, method: &str, params: Value) -> Result<(Instance, Value)> {
-        let inst = self.select()?;
-        let v = client::call(&inst.socket, method, params)?;
+    fn select(&self) -> Result<(Daemon, InstanceInfo)> {
+        let (daemon, status) = self.connect()?;
+        let inst = client::select(&status.instances, self.instance.as_deref())?.clone();
+        Ok((daemon, inst))
+    }
+
+    fn call(&self, method: &str, params: Value) -> Result<(InstanceInfo, Value)> {
+        let (daemon, inst) = self.select()?;
+        let v = daemon.call(&inst.instance_id, method, params)?;
         Ok((inst, v))
     }
 
@@ -349,14 +381,29 @@ pub fn run(cli: Cli) -> Result<()> {
             }
         }),
         Command::Paths => paths(&ctx),
-        Command::Setup { manifest_dir } => {
-            print!("{}", install::setup(&ctx.paths, &manifest_dir)?);
+        Command::Setup { port } => {
+            print!("{}", install::setup(&ctx.paths, port)?);
             Ok(())
         }
-        Command::Uninstall { manifest_dir } => {
-            print!("{}", install::uninstall(&ctx.paths, &manifest_dir)?);
+        Command::Uninstall => {
+            print!("{}", install::uninstall(&ctx.paths)?);
             Ok(())
         }
+        Command::Daemon { command } => match command {
+            DaemonCmd::Run => daemon::run(&ctx.paths),
+            DaemonCmd::Status => daemon_status(&ctx),
+            DaemonCmd::Stop => match Daemon::running(&ctx.paths)? {
+                Some((d, status)) => {
+                    d.stop(&status)?;
+                    println!("stopped the daemon (pid {})", status.pid);
+                    Ok(())
+                }
+                None => {
+                    println!("the daemon is not running");
+                    Ok(())
+                }
+            },
+        },
         Command::Skill { command } => match command {
             SkillCmd::Install { dir } => {
                 let written = install::skill_install(&ctx.paths, &dir)?;
@@ -386,57 +433,101 @@ fn session_params(session_id: Option<String>) -> Value {
 }
 
 fn instances(ctx: &Ctx) -> Result<()> {
-    let all = client::discover(&ctx.paths);
+    let (_, status) = ctx.connect()?;
+    let all = &status.instances;
+    let settling = status.settling().then(|| {
+        format!(
+            "note: the daemon started {}s ago; other browser profiles may still be connecting \
+             (up to 30 seconds)",
+            status.uptime_ms / 1000
+        )
+    });
     if ctx.json {
-        let infos: Vec<&client::InstanceInfo> = all.iter().map(|i| &i.info).collect();
-        println!("{}", serde_json::to_string_pretty(&infos)?);
+        println!("{}", serde_json::to_string_pretty(all)?);
+        if let Some(note) = settling {
+            eprintln!("{note}");
+        }
         return Ok(());
     }
     if all.is_empty() {
         println!(
-            "no instances connected (the browser must be running with the tab-triage extension \
-             loaded; see `tab-triage setup`)"
+            "no instances connected (each browser profile needs the tab-triage extension loaded; \
+             `tab-triage setup` prints the steps)"
         );
-        return Ok(());
     }
-    for i in &all {
-        let info = &i.info;
+    let dups = client::duplicate_names(all);
+    for info in all {
         let ext = info.extension_version.as_deref().unwrap_or("?");
-        let host = info.host_version.as_deref().unwrap_or("?");
         println!(
-            "{} | {} | profile {} | extension {} | host {} | id {}",
+            "{} | {} | extension {} | id {}",
             info.display_name(),
             info.browser.as_deref().unwrap_or("unknown browser"),
-            info.profile_name.as_deref().unwrap_or("unknown"),
             ext,
-            host,
             info.instance_id
         );
-        if ext != host {
+        if ext != VERSION {
             println!(
-                "  warning: extension {ext} and host {host} differ; run `tab-triage setup` and reload the extension"
-            );
-        }
-        if host != VERSION {
-            println!(
-                "  warning: host {host} differs from this CLI ({VERSION}); restart the browser to respawn the host"
+                "  warning: extension {ext} differs from this CLI ({VERSION}); run `tab-triage setup` and reload the extension"
             );
         }
         if let Some(name) = &info.name
-            && all.iter().any(|o| {
-                o.info.instance_id != info.instance_id && o.info.name.as_ref() == Some(name)
-            })
+            && dups.contains(name)
         {
             let prefix: String = info.instance_id.chars().take(8).collect();
             println!(
-                "  warning: another connected instance is also named {name}; give this one its own name with `tab-triage -i {prefix} rename <name>`"
+                "  warning: another connected instance is also named {name}, so this one is addressed by id only (`-i {prefix}`); give it its own name with `tab-triage -i {prefix} rename <name>`"
             );
         }
+    }
+    if status.version != VERSION {
+        println!(
+            "warning: the daemon is version {}, this CLI is {VERSION}; run `tab-triage daemon stop` so the next command starts a matching one",
+            status.version
+        );
+    }
+    if let Some(note) = settling {
+        println!("{note}");
     }
     Ok(())
 }
 
-const UNNAMED_NOTE: &str = "This instance has no name yet, so it has no per-instance files. It names itself within a minute of first loading; `tab-triage rename <name>` names it now.";
+fn daemon_status(ctx: &Ctx) -> Result<()> {
+    let Some((_, status)) = Daemon::running(&ctx.paths)? else {
+        if ctx.json {
+            println!("null");
+        } else {
+            println!("the daemon is not running");
+        }
+        return Ok(());
+    };
+    if ctx.json {
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    println!(
+        "daemon {} | pid {} | ws://127.0.0.1:{}/link | up {}s | exits after {}s idle",
+        status.version,
+        status.pid,
+        status.port,
+        status.uptime_ms / 1000,
+        status.idle_exit_ms / 1000
+    );
+    if status.instances.is_empty() {
+        println!("no instances connected");
+    }
+    for i in &status.instances {
+        println!(
+            "  {} | {} | extension {} | id {}",
+            i.display_name(),
+            i.browser.as_deref().unwrap_or("unknown browser"),
+            i.extension_version.as_deref().unwrap_or("?"),
+            i.instance_id
+        );
+    }
+    Ok(())
+}
+
+const UNNAMED_NOTE: &str = "This instance has no name yet, so it has no per-instance files. Name it on the extension's review page (\"Name this profile\") or with `tab-triage rename <name>`.";
 
 fn read_context(path: PathBuf) -> (PathBuf, Option<String>) {
     let content = std::fs::read_to_string(&path).ok();
@@ -446,12 +537,12 @@ fn read_context(path: PathBuf) -> (PathBuf, Option<String>) {
 fn snapshot(ctx: &Ctx, now: f64) -> Result<()> {
     let (inst, v) = ctx.call("snapshot", json!({}))?;
     let cache = SnapshotCache::from_snapshot(&v);
-    if let Err(e) = snapshot_cache::save(&ctx.paths, &inst.info.instance_id, &cache) {
+    if let Err(e) = snapshot_cache::save(&ctx.paths, &inst.instance_id, &cache) {
         eprintln!("note: could not save the snapshot for the stale-tab check: {e:#}");
     }
     // (heading, json key, path, content). An instance with no name yet has no
     // folder: its per-instance files are reported as unavailable, not created.
-    let key = inst.info.key();
+    let key = inst.key();
     let mut files: Vec<(&'static str, &'static str, Option<PathBuf>, Option<String>)> = Vec::new();
     let (path, content) = read_context(ctx.paths.global_agents());
     files.push(("Preferences", "global", Some(path), content));
@@ -497,8 +588,8 @@ fn snapshot(ctx: &Ctx, now: f64) -> Result<()> {
         })
         .collect();
     let header = SnapshotHeader {
-        instance: inst.info.display_name(),
-        browser: inst.info.browser.as_deref().unwrap_or("unknown browser"),
+        instance: inst.display_name(),
+        browser: inst.browser.as_deref().unwrap_or("unknown browser"),
     };
     print!("{}", format::snapshot(&snap, &header, &context, now));
     Ok(())
@@ -528,19 +619,19 @@ fn submit(ctx: &Ctx, mode: &str, args: SubmitArgs) -> Result<()> {
             "give an action (close, bookmark, group, ungroup, update-group, move, move-group) or --file"
         ),
     };
-    let inst = ctx.select()?;
+    let (daemon, inst) = ctx.select()?;
     let mut params = json!({"mode": mode, "batches": batches});
     if !args.force
-        && let Some(cache) = snapshot_cache::load(&ctx.paths, &inst.info.instance_id)
+        && let Some(cache) = snapshot_cache::load(&ctx.paths, &inst.instance_id)
     {
         params["expect"] = cache.expect_for(&batches);
     }
-    let v = client::call(&inst.socket, "batch.submit", params).map_err(|e| {
-        match e.downcast_ref::<RpcError>() {
+    let v = daemon
+        .call(&inst.instance_id, "batch.submit", params)
+        .map_err(|e| match e.downcast_ref::<RpcError>() {
             Some(rpc) if rpc.code == "stale" => anyhow::anyhow!("{rpc}\n{STALE_HINT}"),
             _ => e,
-        }
-    })?;
+        })?;
     ctx.print(v, |list: Vec<Batch>| {
         list.iter()
             .map(format::submitted_batch)
@@ -551,11 +642,20 @@ fn submit(ctx: &Ctx, mode: &str, args: SubmitArgs) -> Result<()> {
 
 fn paths(ctx: &Ctx) -> Result<()> {
     let p = &ctx.paths;
-    let selected = ctx.select();
-    let key = selected.as_ref().ok().and_then(|i| i.info.key());
+    // Per-instance paths need the instance's name, which only a running
+    // daemon knows; this command does not start one.
+    let selected = match Daemon::running(p)? {
+        Some((_, status)) => client::select(&status.instances, ctx.instance.as_deref()).cloned(),
+        None => Err(anyhow::anyhow!(
+            "the daemon is not running (any other command starts it)"
+        )),
+    };
+    let key = selected.as_ref().ok().and_then(|i| i.key());
     if ctx.json {
         let mut v = json!({
-            "socketDir": p.run_dir(),
+            "daemonSocket": p.daemon_socket(),
+            "daemonLog": p.daemon_log(),
+            "pairingFile": p.pairing_file(),
             "extensionDir": p.extension_dir(),
             "global": p.global_agents(),
         });
@@ -567,7 +667,9 @@ fn paths(ctx: &Ctx) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
-    println!("socket dir: {}", p.run_dir().display());
+    println!("daemon socket: {}", p.daemon_socket().display());
+    println!("daemon log: {}", p.daemon_log().display());
+    println!("pairing file: {}", p.pairing_file().display());
     println!("extension dir: {}", p.extension_dir().display());
     println!("preferences: {}", p.global_agents().display());
     match (&key, selected) {
