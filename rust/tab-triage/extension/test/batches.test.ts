@@ -161,6 +161,36 @@ describe("resolveBatch", () => {
     expect(code(() => resolveBatch(b, parseResolution({ decision: "accept" }, "user", 4)))).toBe("not_pending");
     expect(code(() => withdrawBatch(b, "agent", 4))).toBe("not_pending");
   });
+  test("a group proposal can be accepted as close or bookmark", () => {
+    const proposal = (): Batch =>
+      newBatch(
+        "b1",
+        "s1",
+        "propose",
+        { rationale: "r", action: { type: "group", title: "Reading", color: "blue" }, tabs: [1, 2] },
+        [item(1), item(2)],
+        1,
+      );
+    for (const action of [
+      { type: "close" },
+      { type: "bookmark", folder: "Other Bookmarks/Reading", close: true },
+    ] as Batch["action"][]) {
+      const b = resolveBatch(proposal(), parseResolution({ decision: "accept", action }, "user", 2));
+      expect(b.status).toBe("accepted");
+      expect(b.action).toEqual(action);
+      expect(b.originalAction).toEqual({ type: "group", title: "Reading", color: "blue" });
+      // Undo follows the executed action: close and bookmark undo survive a restart.
+      const executed = { ...b, items: b.items.map((i) => ({ ...i, outcome: "done" as const })), undoable: true };
+      expect(hasUndoableEffect(executed)).toBe(true);
+      expect(markBrowserRestart([executed]).batches[0]!.undoable).toBe(true);
+    }
+    const asGroup = resolveBatch(
+      pending("b2"),
+      parseResolution({ decision: "accept", action: { type: "group", title: "Later" } }, "user", 2),
+    );
+    expect(asGroup.action).toEqual({ type: "group", title: "Later" });
+    expect(asGroup.originalAction).toEqual({ type: "close" });
+  });
   test("cannot switch between tab-level and group-level actions", () => {
     expect(
       code(() =>

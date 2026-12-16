@@ -1,6 +1,16 @@
 // Review page: the person's view of sessions, proposals and what the agent did.
 import { isGroupLevel, jsonEqual } from "./lib/batches";
 import { folderPaths } from "./lib/bookmarks";
+import {
+  choiceAction,
+  choiceProblem,
+  initialChoice,
+  MODES,
+  modeOf,
+  proposedGroupId,
+  type Choice,
+  type Mode,
+} from "./lib/choice";
 import { reconcile } from "./lib/reconcile";
 import {
   acceptLabel,
@@ -56,9 +66,8 @@ async function rpc<T>(method: string, params: Record<string, unknown> = {}): Pro
 interface Draft {
   excluded: Set<number>;
   note: string;
-  action: Action;
-  /** Remembered folder for close batches toggled to "bookmark and close". */
-  folder: string;
+  /** The Close · Bookmark · Group switch; null for actions that have none. */
+  choice: Choice | null;
 }
 
 const state = {
@@ -89,12 +98,17 @@ function draftFor(b: Batch): Draft {
     d = {
       excluded: new Set(b.items.filter((i) => !i.selected).map((i) => i.tabId)),
       note: "",
-      action: structuredClone(b.action),
-      folder: b.action.type === "bookmark" ? b.action.folder : "",
+      choice: initialChoice(structuredClone(b.action)),
     };
     state.drafts.set(b.id, d);
   }
   return d;
+}
+
+/** The action accepting the card would run. */
+function draftAction(b: Batch): Action {
+  const c = draftFor(b).choice;
+  return c ? choiceAction(c) : b.action;
 }
 
 const groupName = (id: number): string | null => {
@@ -490,87 +504,111 @@ function renderRow(b: Batch, item: Item, idx: number, editable: boolean): HTMLLI
   return li;
 }
 
-function renderActionEditor(b: Batch): HTMLElement {
-  const d = draftFor(b);
-  const a = d.action;
-  const wrap = h("div", { class: "action-editor" });
-  const kind = b.action.type;
+const MODE_LABELS: Record<Mode, string> = { close: "Close", bookmark: "Bookmark", group: "Group" };
 
-  if (kind === "close") {
-    const isBookmark = a.type === "bookmark";
-    const seg = h(
+function renderActionEditor(b: Batch): HTMLElement {
+  const c = draftFor(b).choice;
+  const wrap = h("div", { class: "action-editor" });
+  if (!c) {
+    wrap.append(h("span", { class: "sentence" }, describeAction(b.action, groupName)));
+    return wrap;
+  }
+  const proposedMode = modeOf(c.proposed);
+  wrap.append(
+    h(
       "div",
       { class: "segmented", role: "radiogroup", "aria-label": "Action" },
-      h(
-        "button",
-        { type: "button", role: "radio", "aria-checked": String(!isBookmark), "data-action": "mode-close" },
-        "Close",
+      ...MODES.map((m) =>
+        h(
+          "button",
+          {
+            type: "button",
+            role: "radio",
+            "aria-checked": String(c.mode === m),
+            "data-action": `mode-${m}`,
+            title: `${MODE_LABELS[m]} (${m[0]})${m === proposedMode ? ": what the agent proposed" : ""}`,
+          },
+          MODE_LABELS[m],
+          m === proposedMode && h("span", { class: "proposed-mark" }, "proposed"),
+        ),
       ),
-      h(
-        "button",
-        { type: "button", role: "radio", "aria-checked": String(isBookmark), "data-action": "mode-bookmark" },
-        "Bookmark and close",
-      ),
-    );
-    wrap.append(seg);
-    if (isBookmark) wrap.append(folderField(d.folder));
-    return wrap;
-  }
-  if (kind === "bookmark" && a.type === "bookmark") {
-    wrap.append(
-      h("span", { class: "verb" }, "Bookmark into"),
-      folderField(a.folder),
-      h(
-        "label",
-        { class: "toggle" },
-        h("input", { type: "checkbox", checked: !!a.close, "data-action": "bookmark-close" }),
-        " close after bookmarking",
-      ),
-    );
-    return wrap;
-  }
-  if (kind === "group" && a.type === "group") {
-    if ("groupId" in a) {
-      const g = state.groups.get(a.groupId);
+    ),
+  );
+  switch (c.mode) {
+    case "close":
+      break;
+    case "bookmark":
       wrap.append(
-        h("span", { class: "verb" }, "Add to group"),
-        g ? swatch(g.color) : "",
-        h("strong", {}, g ? g.title || "untitled group" : `group ${a.groupId}`),
+        h("span", { class: "verb" }, "into"),
+        folderField(c.folder),
+        h(
+          "label",
+          { class: "toggle" },
+          h("input", { type: "checkbox", checked: c.close, "data-action": "bookmark-close" }),
+          " close after bookmarking",
+        ),
       );
-      return wrap;
-    }
-    const swatches = h(
-      "div",
-      { class: "swatches", role: "radiogroup", "aria-label": "Group colour" },
-      ...COLORS.map((c) =>
-        h("button", {
-          type: "button",
-          role: "radio",
-          class: `swatch-btn g-${c}`,
-          "aria-checked": String((a.color ?? "grey") === c),
-          "aria-label": c,
-          title: c,
-          "data-action": "color",
-          "data-color": c,
+      break;
+    case "group": {
+      const groupId = proposedGroupId(c);
+      if (groupId !== null) {
+        const g = state.groups.get(groupId);
+        wrap.append(
+          h("span", { class: "verb" }, "into the existing group"),
+          g ? swatch(g.color) : "",
+          h("strong", {}, g ? g.title || "untitled group" : `group ${groupId}`),
+        );
+        break;
+      }
+      wrap.append(
+        h("span", { class: "verb" }, "as a new group named"),
+        h("input", {
+          type: "text",
+          class: "group-title",
+          value: c.groupTitle,
+          placeholder: "Group name",
+          "aria-label": "Group name",
+          "data-action": "group-title",
         }),
-      ),
-    );
-    wrap.append(
-      h("span", { class: "verb" }, "Group as"),
-      h("input", {
-        type: "text",
-        class: "group-title",
-        value: a.title,
-        placeholder: "Group name",
-        "aria-label": "Group name",
-        "data-action": "group-title",
-      }),
-      swatches,
-    );
-    return wrap;
+        h(
+          "div",
+          { class: "swatches", role: "radiogroup", "aria-label": "Group colour" },
+          ...COLORS.map((col) =>
+            h("button", {
+              type: "button",
+              role: "radio",
+              class: `swatch-btn g-${col}`,
+              "aria-checked": String((c.groupColor ?? "grey") === col),
+              "aria-label": col,
+              title: col,
+              "data-action": "color",
+              "data-color": col,
+            }),
+          ),
+        ),
+      );
+      break;
+    }
   }
-  wrap.append(h("span", { class: "sentence" }, describeAction(a, groupName)));
   return wrap;
+}
+
+/**
+ * Switches a pending card's action and redraws only its editor. A field the
+ * new mode still needs filled gets the focus; otherwise the switch button
+ * (from a click) or the card (from a shortcut) keeps it.
+ */
+function setMode(b: Batch, mode: Mode, from: "click" | "key"): void {
+  const c = draftFor(b).choice;
+  const card = cardById(b.id);
+  if (!c || !card || b.status !== "pending") return;
+  c.mode = mode;
+  card.querySelector(".action-editor")?.replaceWith(renderActionEditor(b));
+  const problem = choiceProblem(c);
+  const field = problem ? card.querySelector<HTMLElement>(`[data-action="${problem.field}"]`) : null;
+  if (field) field.focus();
+  else if (from === "click") card.querySelector<HTMLElement>(`[data-action="mode-${mode}"]`)?.focus();
+  else focusCard(b.id, false);
 }
 
 function folderField(value: string): HTMLInputElement {
@@ -1123,13 +1161,13 @@ async function resolve(b: Batch, decision: "accept" | "reject"): Promise<void> {
   if (d.excluded.size > 0) params.excludeTabIds = [...d.excluded];
   if (d.note.trim()) params.note = d.note.trim();
   if (decision === "accept") {
-    const a = d.action;
-    if (a.type === "bookmark" && !a.folder.trim()) {
-      toast("Choose a bookmark folder first.");
-      cardById(b.id)?.querySelector<HTMLInputElement>("input.folder")?.focus();
+    const problem = d.choice ? choiceProblem(d.choice) : null;
+    if (problem) {
+      toast(problem.message);
+      cardById(b.id)?.querySelector<HTMLElement>(`[data-action="${problem.field}"]`)?.focus();
       return;
     }
-    if (a.type === "group" && "title" in a && !("groupId" in a) && a.title === undefined) return;
+    const a = draftAction(b);
     if (!jsonEqual(a, b.action)) params.action = a;
     if (!isGroupLevel(b.action) && selectedCount(b) === 0) {
       toast("Every tab is unticked; reject instead, or tick some tabs.");
@@ -1252,17 +1290,14 @@ function onMainClick(e: MouseEvent): void {
       toggleExpand(id);
       return;
     case "mode-close":
-    case "mode-bookmark": {
-      const d = draftFor(b);
-      d.action = action === "mode-close" ? { type: "close" } : { type: "bookmark", folder: d.folder, close: true };
-      rebuildCard(b);
-      if (action === "mode-bookmark") cardById(id)?.querySelector<HTMLInputElement>("input.folder")?.focus();
+    case "mode-bookmark":
+    case "mode-group":
+      setMode(b, action.slice("mode-".length) as Mode, "click");
       return;
-    }
     case "color": {
-      const d = draftFor(b);
+      const choice = draftFor(b).choice;
       const c = actionEl!.dataset.color as Color;
-      if (d.action.type === "group" && !("groupId" in d.action)) d.action = { ...d.action, color: c };
+      if (choice) choice.groupColor = c;
       for (const btn of card.querySelectorAll<HTMLElement>(".swatch-btn")) {
         btn.setAttribute("aria-checked", String(btn.dataset.color === c));
       }
@@ -1272,12 +1307,6 @@ function onMainClick(e: MouseEvent): void {
   if (card.classList.contains("compact") && target.closest(".line") && !actionEl) toggleExpand(id);
 }
 
-function rebuildCard(b: Batch): void {
-  cardCache.delete(b.id);
-  renderSections();
-  focusCard(b.id, false);
-}
-
 function onMainInput(e: Event): void {
   const target = e.target as HTMLInputElement | HTMLTextAreaElement;
   const card = target.closest<HTMLElement>(".card");
@@ -1285,19 +1314,19 @@ function onMainInput(e: Event): void {
   const b = batchById(card.dataset.batch!);
   if (!b || b.status !== "pending") return;
   const d = draftFor(b);
+  const c = d.choice;
   switch (target.dataset.action) {
     case "note":
       d.note = target.value;
       break;
     case "folder":
-      d.folder = target.value;
-      if (d.action.type === "bookmark") d.action = { ...d.action, folder: target.value };
+      if (c) c.folder = target.value;
       break;
     case "bookmark-close":
-      if (d.action.type === "bookmark") d.action = { ...d.action, close: (target as HTMLInputElement).checked };
+      if (c) c.close = (target as HTMLInputElement).checked;
       break;
     case "group-title":
-      if (d.action.type === "group" && !("groupId" in d.action)) d.action = { ...d.action, title: target.value };
+      if (c) c.groupTitle = target.value;
       break;
   }
 }
@@ -1324,6 +1353,10 @@ function onKeyDown(e: KeyboardEvent): void {
       if (card) focusCard(card.dataset.batch ?? null, false);
       e.preventDefault();
     }
+    return;
+  }
+  // A focused button or link inside a card answers Enter and Space itself.
+  if ((e.key === "Enter" || e.key === " ") && (e.target as Element).closest?.("main .card button, main .card a")) {
     return;
   }
   const b = batchById(state.focusedCard);
@@ -1386,6 +1419,14 @@ function onKeyDown(e: KeyboardEvent): void {
       else handled = false;
       break;
     }
+    case "c":
+    case "b":
+    case "g": {
+      const mode: Mode = key === "c" ? "close" : key === "b" ? "bookmark" : "group";
+      if (b?.status === "pending" && draftFor(b).choice) setMode(b, mode, "key");
+      else handled = false;
+      break;
+    }
     case "D":
       void markDone();
       break;
@@ -1409,6 +1450,14 @@ function boot(): void {
   main.addEventListener("click", onMainClick);
   main.addEventListener("input", onMainInput);
   main.addEventListener("change", onMainInput);
+  main.addEventListener("focusin", (e) => {
+    const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
+    const id = card?.dataset.batch;
+    if (!id || id === state.focusedCard) return;
+    state.focusedCard = id;
+    for (const c of cards()) c.classList.toggle("focused", c.dataset.batch === id);
+    updateRowFocus();
+  });
   document.addEventListener("keydown", onKeyDown);
 
   $("#instance-name").addEventListener("click", (e) => {

@@ -432,6 +432,23 @@ p.empty {
   color: var(--accent);
   font-weight: 600;
 }
+/* Marks the option the agent proposed, so the person can find their way back to it. */
+.proposed-mark {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 14px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  vertical-align: 1px;
+}
+.segmented button[aria-checked="true"] .proposed-mark {
+  border-color: currentColor;
+  color: inherit;
+}
 .toggle {
   display: inline-flex;
   align-items: center;
