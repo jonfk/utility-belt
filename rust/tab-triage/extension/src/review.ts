@@ -31,6 +31,7 @@ import {
   statusLabel,
 } from "./lib/format";
 import { slugify } from "./lib/slug";
+import { excludedTabIds, tickedCount, untickedPositions } from "./lib/ticks";
 import {
   COLORS,
   type Action,
@@ -72,7 +73,8 @@ async function rpc<T>(method: string, params: Record<string, unknown> = {}): Pro
 // ----------------------------------------------------------------- state
 
 interface Draft {
-  excluded: Set<number>;
+  /** Positions in the batch of the unticked tabs (positions survive a tab id change). */
+  unticked: Set<number>;
   note: string;
   /** The Close · Bookmark · Group switch; null for actions that have none. */
   choice: Choice | null;
@@ -104,7 +106,7 @@ function draftFor(b: Batch): Draft {
   let d = state.drafts.get(b.id);
   if (!d) {
     d = {
-      excluded: new Set(b.items.filter((i) => !i.selected).map((i) => i.tabId)),
+      unticked: untickedPositions(b.items),
       note: "",
       choice: initialChoice(structuredClone(b.action)),
     };
@@ -650,7 +652,7 @@ function liveTab(item: Item): Tab | undefined {
 function renderRow(b: Batch, item: Item, idx: number, editable: boolean): HTMLLIElement {
   const tab = liveTab(item);
   const draft = editable ? draftFor(b) : null;
-  const selected = draft ? !draft.excluded.has(item.tabId) : item.selected;
+  const selected = draft ? !draft.unticked.has(idx) : item.selected;
   const { host, path } = displayUrl(item.url);
   const outcome = editable ? null : outcomeLabel(item.outcome, item.error);
   const exists = !!tab;
@@ -845,8 +847,7 @@ function folderField(value: string): HTMLInputElement {
 }
 
 function selectedCount(b: Batch): number {
-  const d = draftFor(b);
-  return b.items.filter((i) => !d.excluded.has(i.tabId)).length;
+  return tickedCount(b.items, draftFor(b).unticked);
 }
 
 function renderPendingCard(b: Batch): HTMLElement {
@@ -1344,11 +1345,11 @@ function toggleRow(b: Batch, idx: number): void {
   const item = b.items[idx];
   if (!item) return;
   const d = draftFor(b);
-  if (d.excluded.has(item.tabId)) d.excluded.delete(item.tabId);
-  else d.excluded.add(item.tabId);
+  if (d.unticked.has(idx)) d.unticked.delete(idx);
+  else d.unticked.add(idx);
   const row = cardById(b.id)?.querySelector<HTMLElement>(`.row[data-idx="${idx}"]`);
   if (row) {
-    const on = !d.excluded.has(item.tabId);
+    const on = !d.unticked.has(idx);
     row.classList.toggle("unselected", !on);
     const cb = row.querySelector<HTMLInputElement>("input[type=checkbox]");
     if (cb) cb.checked = on;
@@ -1379,7 +1380,8 @@ async function resolve(b: Batch, decision: "accept" | "reject"): Promise<void> {
   if (b.status !== "pending" || state.busy.has(b.id)) return;
   const d = draftFor(b);
   const params: Record<string, unknown> = { batchId: b.id, decision };
-  if (d.excluded.size > 0) params.excludeTabIds = [...d.excluded];
+  const excluded = excludedTabIds(b.items, d.unticked);
+  if (excluded.length > 0) params.excludeTabIds = excluded;
   if (d.note.trim()) params.note = d.note.trim();
   if (decision === "accept") {
     const problem = d.choice ? choiceProblem(d.choice) : null;
