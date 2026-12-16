@@ -112,8 +112,9 @@ async function removeTabs(items: Item[]): Promise<Map<Item, string>> {
   return notClosed;
 }
 
-async function closeLive(live: { item: Item; tab: chrome.tabs.Tab }[]): Promise<void> {
+async function closeLive(live: { item: Item; tab: chrome.tabs.Tab }[], store: Store): Promise<void> {
   for (const { item, tab } of live) await recordPlacement(item, tab);
+  await store();
   const notClosed = await removeTabs(live.map((l) => l.item));
   for (const { item } of live) {
     const why = notClosed.get(item);
@@ -136,8 +137,16 @@ async function bookmarkRoots(): Promise<RawBookmarkNode[]> {
   return (tree[0]?.children ?? []) as RawBookmarkNode[];
 }
 
-/** Executes a batch whose status is already applied/accepted. Mutates and returns it. */
-export async function executeBatch(batch: Batch): Promise<Batch> {
+/** Writes the batch, as it stands, to storage. */
+export type Store = () => Promise<void>;
+
+/**
+ * Executes a batch whose status is already applied/accepted. Mutates and
+ * returns it. Calls `store` just before closing tabs, once each tab's URL and
+ * placement are on its item with no outcome yet, so a run cut short there
+ * leaves a record that can be settled and undone (lib/settle.ts).
+ */
+export async function executeBatch(batch: Batch, store: Store): Promise<Batch> {
   const action = batch.action;
   checkSupported(action);
   batch.undo = {};
@@ -151,7 +160,7 @@ export async function executeBatch(batch: Batch): Promise<Batch> {
   const live = await liveItems(batch);
   switch (action.type) {
     case "close":
-      await closeLive(live);
+      await closeLive(live, store);
       break;
 
     case "bookmark": {
@@ -203,8 +212,12 @@ export async function executeBatch(batch: Batch): Promise<Batch> {
           const bookmarkId = item.undo?.bookmarkId;
           await recordPlacement(item, tab);
           if (bookmarkId && item.undo) item.undo.bookmarkId = bookmarkId;
+          // Bookmarked, not yet closed: no outcome until the tab is closed.
+          item.outcome = null;
         }
+        await store();
         const notClosed = await removeTabs(toClose.map((l) => l.item));
+        for (const { item } of toClose) item.outcome = "done";
         for (const [item, why] of notClosed) keptOpen(item, why);
       }
       break;

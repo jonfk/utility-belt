@@ -20,12 +20,13 @@ import { bookmarkFolderIndex, mapBookmarkTree, type RawBookmarkNode } from "../l
 import { collapseBlankLines, isScriptableUrl, truncate } from "../lib/content";
 import { parseExpect, staleMessage, type Expect } from "../lib/expect";
 import { parsePrefsFile, parsePrefsSaved, prefsSetParams, type PrefsFile } from "../lib/prefs";
+import { settleCutShort, wasCutShort } from "../lib/settle";
 import { slugify } from "../lib/slug";
 import { assembleSnapshot, tabUrl, type RawGroup } from "../lib/snapshot";
 import type { Actor, Batch, BatchInput, Item, Session, SessionRecord, Snapshot } from "../lib/types";
 import { RpcError } from "../lib/types";
 import { bootId } from "./boot";
-import { checkSupported, executeBatch, undoBatch } from "./execute";
+import { checkSupported, executeBatch, undoBatch, type Store } from "./execute";
 import { historyFor } from "./history";
 import { isConnected, request, sendEvent } from "./link";
 import {
@@ -490,16 +491,59 @@ async function batchSubmit(p: Params): Promise<Batch[]> {
       sessions.push(rec);
     }
     const batches = await getBatches(rec.id);
+    const store = () => putBatches(rec.id, batches, sessions);
+    if (mode === "propose") rec.done = false;
     const out: Batch[] = [];
     for (const [i, input] of inputs.entries()) {
-      let batch = newBatch(await nextId("batch"), rec.id, mode, input, captured[i]!, now);
-      if (mode === "apply") batch = await executeBatch(batch);
-      batches.push(batch);
+      const batch = newBatch(await nextId("batch"), rec.id, mode, input, captured[i]!, now);
+      const at = batches.push(batch) - 1;
       out.push(batch);
+      // If this run throws, the batches before it stay stored, and so does this
+      // one, settled; the ones after it are never created.
+      if (mode === "apply") await runStored(batch, store, (settled) => (batches[at] = settled));
     }
-    if (mode === "propose") rec.done = false;
-    await putBatches(rec.id, batches, sessions);
+    await store();
     return out.map(toWireBatch);
+  });
+}
+
+/** Every open tab's URL by id. */
+async function openTabUrls(): Promise<Map<number, string>> {
+  const tabs = await chrome.tabs.query({});
+  return new Map(tabs.filter((t) => t.id !== undefined).map((t) => [t.id!, tabUrl(t)]));
+}
+
+/**
+ * Stores a batch that is about to run, then runs it (it stores itself again
+ * before closing tabs). A run that throws is settled from the tabs as they are
+ * now, put in place with `replace`, and stored before the error goes on.
+ */
+async function runStored(batch: Batch, store: Store, replace: (settled: Batch) => void): Promise<void> {
+  await store();
+  try {
+    await executeBatch(batch, store);
+  } catch (e) {
+    replace(settleCutShort(batch, await openTabUrls(), errorMessage(e)));
+    await store();
+    throw e;
+  }
+}
+
+/**
+ * At worker start: settles the current session's batches whose run was cut
+ * short, because the browser or the service worker stopped mid-run. Runs only
+ * happen in the current session (starting a session expires older proposals).
+ */
+export async function settleInterruptedRuns(): Promise<void> {
+  await serialize(async () => {
+    const sessions = await getSessions();
+    const cur = currentOf(sessions);
+    if (!cur || (cur.counts && cur.counts.applied + cur.counts.accepted === 0)) return;
+    const batches = await getBatches(cur.id);
+    if (!batches.some(wasCutShort)) return;
+    const urls = await openTabUrls();
+    const settled = batches.map((b) => (wasCutShort(b) ? settleCutShort(b, urls) : b));
+    await putBatches(cur.id, settled, sessions);
   });
 }
 
@@ -525,13 +569,12 @@ async function batchResolve(p: Params, actor: Actor): Promise<Batch> {
     const found = await findBatch(batchId);
     const current = found.batches[found.index]!;
     assertPending(current);
-    let next = resolveBatch(current, resolution);
-    if (next.status === "accepted") {
-      checkSupported(next.action);
-      next = await executeBatch(next);
-    }
+    const next = resolveBatch(current, resolution);
+    if (next.status === "accepted") checkSupported(next.action);
     found.batches[found.index] = next;
-    await putBatches(found.session.id, found.batches, found.sessions);
+    const store = () => putBatches(found.session.id, found.batches, found.sessions);
+    if (next.status === "accepted") await runStored(next, store, (settled) => (found.batches[found.index] = settled));
+    await store();
     return toWireBatch(next);
   });
 }

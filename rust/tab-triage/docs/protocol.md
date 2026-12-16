@@ -418,6 +418,35 @@ URL differs from the captured `url` → `skipped_changed`; otherwise the action
 runs. Unselected items → `skipped_unselected`. Undo data is stored with the
 item but is not part of the wire format.
 
+**Store before act.** A batch is written to storage, as `applied` or
+`accepted` with no item outcomes yet, before its run starts. A `close`, or a
+`bookmark` with `close`, is written again just before its tabs are closed,
+with each tab's URL and placement stored and its outcome still `null`. So
+when the browser exits mid-run (closing the last window can do that) or the
+service worker dies, the batch has a record and can be undone. In a
+`batch.submit` with several batches, each is stored before it runs; if one
+throws, the batches before it stay stored, it is stored settled (below, with
+the error as the reason), the ones after it are not created, and the call
+fails with that error. A `batch.resolve` whose run throws likewise leaves the
+batch `accepted` and settled.
+
+**Settling a run cut short.** A finished run gives every item an outcome.
+When the service worker starts, each `applied` or `accepted` batch of the
+current session that still has an item with outcome `null` is settled from
+the tabs open now:
+
+- an item the run was about to close (`close`, or `bookmark` with `close`):
+  a tab that is gone, or whose id now holds another URL, was closed (`done`,
+  so undo reopens it). A tab still open at its URL was not: for `close` it
+  gets `error`; for `bookmark` it stays `done` (it was bookmarked) with an
+  `error` saying it was not closed, and undo removes the bookmark without
+  reopening the tab;
+- any other selected item gets `error`, with the message `interrupted: the
+  browser or the extension stopped before this tab was handled`;
+- an unselected item gets `skipped_unselected`.
+
+`undoable` is then recomputed: true when some item is `done`.
+
 When the browser replaces a tab's id (`chrome.tabs.onReplaced`, which can
 happen when a tab is discarded), the new id is written into the ledger and into
 the items of every batch that is still pending or undoable.

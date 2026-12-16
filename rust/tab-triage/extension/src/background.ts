@@ -12,7 +12,7 @@ import {
 import type { Ledger, RpcRequestMessage, RpcResponseMessage } from "./lib/types";
 import { boot, bootId } from "./bg/boot";
 import { connect, setDispatcher, toWireError } from "./bg/link";
-import { dispatch, openReview } from "./bg/rpc";
+import { dispatch, openReview, settleInterruptedRuns } from "./bg/rpc";
 import {
   expirePending,
   getBatches,
@@ -256,6 +256,8 @@ async function reopenReviewAfterReload(): Promise<void> {
 
 ensureAlarms();
 void serialize(getInstance);
+// Before any request: a run the last worker did not finish is settled first.
+void settleInterruptedRuns().catch((e) => console.warn("settling interrupted runs failed", e));
 void detectRestart().catch((e) => console.warn("restart detection failed", e));
 void reopenReviewAfterReload().catch((e) => console.warn("reopening the review page failed", e));
 connect();
