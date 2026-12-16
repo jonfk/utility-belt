@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::actions::{self, ActionCmd};
 use crate::client::{self, Daemon, InstanceInfo, RpcError, Status};
 use crate::daemon;
-use crate::format::{self, ContextFile, SnapshotHeader, now_ms};
+use crate::format::{self, ContextFile, Rows, SnapshotHeader, now_ms};
 use crate::install;
 use crate::model::{Batch, BookmarkNode, Content, Session, SessionSummary, Snapshot, WaitResult};
 use crate::paths::{Paths, VERSION};
@@ -97,7 +97,8 @@ pub enum Command {
     },
     /// Withdraw a pending proposal.
     Withdraw { batch_id: String },
-    /// Undo a batch, or with --session every undoable batch of a session.
+    /// Undo a batch, or with --session every undoable batch of a session
+    /// (printed compactly, as by `session show`).
     Undo {
         #[arg(required_unless_present = "session")]
         batch_id: Option<String>,
@@ -106,6 +107,10 @@ pub enum Command {
         session: Option<Option<String>>,
     },
     /// Wait until the user finishes reviewing (Done, nothing pending, or timeout).
+    ///
+    /// Prints the session compactly: per batch its header, the user's note,
+    /// one line of counts, and only the tabs that are unselected or did not
+    /// end `done`. `tab-triage session show --rows` lists every tab.
     Wait {
         /// Seconds to wait.
         #[arg(long, default_value_t = 600)]
@@ -143,7 +148,15 @@ pub enum SessionCmd {
         title: Option<String>,
     },
     /// Show a session and its batches (default: the current one).
-    Show { session_id: Option<String> },
+    ///
+    /// Per batch: its header, the user's note, one line of counts, and only
+    /// the tabs that are unselected or did not end `done`.
+    Show {
+        session_id: Option<String>,
+        /// List every tab of every batch.
+        #[arg(long)]
+        rows: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -306,9 +319,10 @@ pub fn run(cli: Cli) -> Result<()> {
                     )
                 })
             }
-            SessionCmd::Show { session_id } => {
+            SessionCmd::Show { session_id, rows } => {
+                let rows = if rows { Rows::All } else { Rows::Notable };
                 ctx.run("session.show", session_params(session_id), |s: Session| {
-                    format::session_block(&s, now)
+                    format::session_block(&s, now, rows)
                 })
             }
         },
@@ -367,7 +381,7 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Undo { batch_id, session } => match (batch_id, session) {
             (_, Some(session_id)) => {
                 ctx.run("session.undo", session_params(session_id), |s: Session| {
-                    format::session_block(&s, now)
+                    format::session_block(&s, now, Rows::Notable)
                 })
             }
             (Some(batch_id), None) => {
@@ -384,7 +398,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 format!(
                     "reason: {}\n{}",
                     w.reason,
-                    format::session_block(&w.session, now_ms())
+                    format::session_block(&w.session, now_ms(), Rows::Notable)
                 )
             },
         ),

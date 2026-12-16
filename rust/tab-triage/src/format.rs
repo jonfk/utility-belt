@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::model::{Batch, BookmarkNode, Content, Session, SessionSummary, Snapshot, Tab};
+use crate::model::{Batch, BookmarkNode, Content, Item, Session, SessionSummary, Snapshot, Tab};
 
 pub fn now_ms() -> f64 {
     std::time::SystemTime::now()
@@ -179,27 +179,38 @@ const OUTCOME_ORDER: &[&str] = &[
     "error",
 ];
 
+/// `8 done, 1 skipped_gone`, once any item ran; None before.
+fn outcome_counts(b: &Batch) -> Option<String> {
+    if !b.items.iter().any(|i| i.outcome.is_some()) {
+        return None;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for i in &b.items {
+        *counts
+            .entry(i.outcome.as_deref().unwrap_or("not_run"))
+            .or_default() += 1;
+    }
+    let mut parts: Vec<String> = OUTCOME_ORDER
+        .iter()
+        .filter_map(|k| counts.remove(k).map(|n| format!("{n} {k}")))
+        .collect();
+    let mut rest: Vec<_> = counts.into_iter().collect();
+    rest.sort();
+    parts.extend(rest.into_iter().map(|(k, n)| format!("{n} {k}")));
+    Some(parts.join(", "))
+}
+
 /// `b7 pending close: 9 tabs` / `b7 applied close: 8 done, 1 skipped_gone`
 pub fn submitted_batch(b: &Batch) -> String {
     let mut out = format!("{} {} {}", b.id, b.status, action_summary(&b.action));
-    let ran = b.items.iter().any(|i| i.outcome.is_some());
-    if ran {
-        let mut counts: HashMap<&str, usize> = HashMap::new();
-        for i in &b.items {
-            *counts
-                .entry(i.outcome.as_deref().unwrap_or("not_run"))
-                .or_default() += 1;
+    match outcome_counts(b) {
+        Some(counts) => {
+            let _ = write!(out, ": {counts}");
         }
-        let mut parts: Vec<String> = OUTCOME_ORDER
-            .iter()
-            .filter_map(|k| counts.remove(k).map(|n| format!("{n} {k}")))
-            .collect();
-        let mut rest: Vec<_> = counts.into_iter().collect();
-        rest.sort();
-        parts.extend(rest.into_iter().map(|(k, n)| format!("{n} {k}")));
-        let _ = write!(out, ": {}", parts.join(", "));
-    } else if !b.items.is_empty() {
-        let _ = write!(out, ": {}", plural(b.items.len(), "tab"));
+        None if !b.items.is_empty() => {
+            let _ = write!(out, ": {}", plural(b.items.len(), "tab"));
+        }
+        None => {}
     }
     for i in &b.items {
         if let Some(e) = &i.error {
@@ -216,8 +227,9 @@ fn status_label(b: &Batch) -> String {
     }
 }
 
-/// Batch header, rationale and one line per item.
-pub fn batch_block(b: &Batch, with_outcomes: bool) -> String {
+/// Batch header with its rationale, then what happened to it as a whole:
+/// expiry, the user's edit, the user's note.
+fn batch_head(b: &Batch) -> String {
     let mut out = format!(
         "{} [{}] {}: \"{}\"",
         b.id,
@@ -238,26 +250,66 @@ pub fn batch_block(b: &Batch, with_outcomes: bool) -> String {
     if let Some(n) = b.note.as_deref().filter(|n| !n.trim().is_empty()) {
         let _ = write!(out, "\n  note: \"{}\"", note_text(n));
     }
-    for i in &b.items {
-        let _ = write!(
-            out,
-            "\n  {} | {} | {}",
-            i.tab_id,
-            truncate(i.title.as_deref().unwrap_or(""), 80),
-            truncate(i.url.as_deref().unwrap_or(""), 160)
-        );
-        if with_outcomes {
-            match (&i.outcome, i.selected) {
-                (Some(o), _) => {
-                    let _ = write!(out, " | {o}");
-                }
-                (None, false) => out.push_str(" | unselected"),
-                (None, true) => {}
+    out
+}
+
+/// `\n  101 | title | url[ | outcome][ | error: …]`
+fn push_item_row(out: &mut String, i: &Item, with_outcomes: bool) {
+    let _ = write!(
+        out,
+        "\n  {} | {} | {}",
+        i.tab_id,
+        truncate(i.title.as_deref().unwrap_or(""), 80),
+        truncate(i.url.as_deref().unwrap_or(""), 160)
+    );
+    if with_outcomes {
+        match (&i.outcome, i.selected) {
+            (Some(o), _) => {
+                let _ = write!(out, " | {o}");
             }
-            if let Some(e) = &i.error {
-                let _ = write!(out, " | error: {}", truncate(e, 200));
+            (None, false) => out.push_str(" | unselected"),
+            (None, true) => {}
+        }
+        if let Some(e) = &i.error {
+            let _ = write!(out, " | error: {}", truncate(e, 200));
+        }
+    }
+}
+
+/// Batch header, rationale and one line per item.
+pub fn batch_block(b: &Batch, with_outcomes: bool) -> String {
+    let mut out = batch_head(b);
+    for i in &b.items {
+        push_item_row(&mut out, i, with_outcomes);
+    }
+    out
+}
+
+/// Batch header, one line of counts, and rows only for the items that need
+/// a look: unselected, or with an outcome other than `done`.
+pub fn batch_summary(b: &Batch) -> String {
+    let mut out = batch_head(b);
+    if !b.items.is_empty() {
+        let tabs = plural(b.items.len(), "tab");
+        match outcome_counts(b) {
+            Some(counts) => {
+                let _ = write!(out, "\n  {tabs}: {counts}");
+            }
+            None => {
+                let _ = write!(out, "\n  {tabs}");
+                let unselected = b.items.iter().filter(|i| !i.selected).count();
+                if unselected > 0 {
+                    let _ = write!(out, ", {unselected} unselected");
+                }
             }
         }
+    }
+    for i in b
+        .items
+        .iter()
+        .filter(|i| !i.selected || i.outcome.as_deref().is_some_and(|o| o != "done"))
+    {
+        push_item_row(&mut out, i, true);
     }
     out
 }
@@ -284,14 +336,26 @@ fn note_text(note: &str) -> String {
         .join("\n")
 }
 
-pub fn session_block(s: &Session, now: f64) -> String {
+/// Which item rows a session block prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rows {
+    /// Every item of every batch.
+    All,
+    /// Per batch a counts line, plus the items `batch_summary` keeps.
+    Notable,
+}
+
+pub fn session_block(s: &Session, now: f64, rows: Rows) -> String {
     let mut out = format!("session {}", session_line(&s.summary, now, true));
     if s.done {
         out.push_str("\nuser pressed Done");
     }
     for b in &s.batches {
         out.push('\n');
-        out.push_str(&batch_block(b, true));
+        out.push_str(&match rows {
+            Rows::All => batch_block(b, true),
+            Rows::Notable => batch_summary(b),
+        });
     }
     out
 }
@@ -743,8 +807,71 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            session_block(&s, 3.0 * HOUR),
+            session_block(&s, 3.0 * HOUR, Rows::All),
             "session s3 (current), started 3h ago: 1 pending\nuser pressed Done\nb1 [pending] close: \"dupes\"\n  5 | T | https://u"
+        );
+        assert_eq!(
+            session_block(&s, 3.0 * HOUR, Rows::Notable),
+            "session s3 (current), started 3h ago: 1 pending\nuser pressed Done\nb1 [pending] close: \"dupes\"\n  1 tab"
+        );
+    }
+
+    fn session_of_three() -> Session {
+        let item = |id: i64, outcome: Option<&str>, selected: bool| {
+            serde_json::json!({"tabId": id, "title": format!("T{id}"), "url": format!("https://example.com/{id}"),
+                               "selected": selected, "outcome": outcome})
+        };
+        serde_json::from_value(serde_json::json!({
+            "id": "s4", "title": "triage", "createdAt": 0, "current": true,
+            "counts": {"pending": 1, "accepted": 1, "applied": 1},
+            "batches": [
+                {"id": "b1", "status": "applied", "resolvedBy": "agent", "rationale": "dupes",
+                 "action": {"type": "close"},
+                 "items": [item(1, Some("done"), true), item(2, Some("done"), true), item(3, Some("done"), true)]},
+                {"id": "b2", "status": "accepted", "resolvedBy": "user", "rationale": "PR #412 merged",
+                 "action": {"type": "close"}, "note": "kept the design doc",
+                 "items": [item(4, Some("done"), true), item(5, Some("skipped_unselected"), false),
+                           item(6, Some("skipped_gone"), true), item(7, Some("done"), true)]},
+                {"id": "b3", "status": "pending", "rationale": "reading list",
+                 "action": {"type": "bookmark", "folder": "Reading"},
+                 "items": [item(8, None, true), item(9, None, false)]}
+            ]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn session_block_compact() {
+        assert_eq!(
+            session_block(&session_of_three(), 0.0, Rows::Notable),
+            "session s4 \"triage\" (current), started 0m ago: 1 pending, 1 applied, 1 accepted\n\
+             b1 [applied by agent] close: \"dupes\"\n  \
+             3 tabs: 3 done\n\
+             b2 [accepted by user] close: \"PR #412 merged\"\n  \
+             note: \"kept the design doc\"\n  \
+             4 tabs: 2 done, 1 skipped_gone, 1 skipped_unselected\n  \
+             5 | T5 | https://example.com/5 | skipped_unselected\n  \
+             6 | T6 | https://example.com/6 | skipped_gone\n\
+             b3 [pending] bookmark to \"Reading\": \"reading list\"\n  \
+             2 tabs, 1 unselected\n  \
+             9 | T9 | https://example.com/9 | unselected"
+        );
+    }
+
+    #[test]
+    fn session_block_full() {
+        let text = session_block(&session_of_three(), 0.0, Rows::All);
+        assert_eq!(text.lines().filter(|l| l.contains(" | ")).count(), 9);
+        assert!(!text.contains("tabs: "), "{text}");
+        assert!(
+            text.contains("\n  1 | T1 | https://example.com/1 | done\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(
+                "\n  8 | T8 | https://example.com/8\n  9 | T9 | https://example.com/9 | unselected"
+            ),
+            "{text}"
         );
     }
 }
