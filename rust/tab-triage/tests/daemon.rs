@@ -650,7 +650,7 @@ fn cli_commands_relay_through_the_daemon() {
         v["context"]["global"]["content"],
         "Never close pinned tabs.\n"
     );
-    assert_eq!(v["snapshot"]["tabs"].as_array().unwrap().len(), 4);
+    assert_eq!(v["snapshot"]["tabs"].as_array().unwrap().len(), 5);
 
     // propose / apply
     assert_eq!(

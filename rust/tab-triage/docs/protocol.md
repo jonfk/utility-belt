@@ -269,6 +269,9 @@ pages (the review page) are left out.
 - `bookmarkedIn` lists the paths of the bookmark folders that already hold the
   tab's URL, in tree order; empty when it is not bookmarked. URLs are compared
   with the `#fragment` dropped, as for `duplicates`.
+- `status` is `"unloaded"`, `"loading"`, `"complete"` or `null`. The CLI's
+  text snapshot flags a tab `unloaded` when `discarded` is true or `status` is
+  `"unloaded"`: exactly the tabs `content` refuses without `load`.
 
 ### `bookmarks` `{foldersOnly?: boolean}` → BookmarkNode[]
 
@@ -283,7 +286,9 @@ URL nodes (`{"id","title","url"}`) are included unless `foldersOnly`.
 ```
 
 Text is `document.body.innerText` with runs of blank lines collapsed. For a
-discarded or never-loaded tab: with `load: false` → error `not_loaded`; with
+discarded or never-loaded tab: with `load: false` → error `not_loaded`
+(message `tab <id> is not loaded`; the CLI adds a line saying that `--load`
+loads the page in the user's browser first); with
 `load: true` the extension reloads the tab in the background, waits for it to
 finish loading (30 s cap), then reads it, and `loaded` is `true`. The tab stays
 loaded afterwards. Pages the browser forbids scripting on (`chrome://`, the Web

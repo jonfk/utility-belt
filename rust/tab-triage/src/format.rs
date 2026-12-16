@@ -514,11 +514,13 @@ fn tab_line(t: &Tab, now: f64) -> String {
             .collect();
         fields.push(format!("bookmarked in {}", folders.join(", ")));
     }
+    // `unloaded` is exactly when `content` refuses the tab without `--load`.
+    let unloaded = t.discarded || t.status.as_deref() == Some("unloaded");
     let flags: Vec<&str> = [
         (t.pinned, "pinned"),
         (t.active, "active"),
         (t.audible, "audible"),
-        (t.discarded, "discarded"),
+        (unloaded, "unloaded"),
         (t.incognito, "incognito"),
     ]
     .iter()

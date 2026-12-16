@@ -186,6 +186,18 @@ pub struct SubmitArgs {
 
 const STALE_HINT: &str =
     "take a new snapshot (tab-triage snapshot) and decide again, or pass --force to act anyway";
+const LOAD_HINT: &str =
+    "pass --load to load the page in the user's browser first (it stays loaded)";
+
+/// An RPC error with the hint for what to do about it on the next line.
+fn with_hint(e: anyhow::Error) -> anyhow::Error {
+    let hint = match e.downcast_ref::<RpcError>() {
+        Some(rpc) if rpc.code == "stale" => STALE_HINT,
+        Some(rpc) if rpc.code == "not_loaded" => LOAD_HINT,
+        _ => return e,
+    };
+    anyhow::anyhow!("{e}\n{hint}")
+}
 
 struct Ctx {
     paths: Paths,
@@ -218,7 +230,9 @@ impl Ctx {
 
     fn call(&self, method: &str, params: Value) -> Result<(InstanceInfo, Value)> {
         let (daemon, inst) = self.select()?;
-        let v = daemon.call(&inst.instance_id, method, params)?;
+        let v = daemon
+            .call(&inst.instance_id, method, params)
+            .map_err(with_hint)?;
         Ok((inst, v))
     }
 
@@ -628,10 +642,7 @@ fn submit(ctx: &Ctx, mode: &str, args: SubmitArgs) -> Result<()> {
     }
     let v = daemon
         .call(&inst.instance_id, "batch.submit", params)
-        .map_err(|e| match e.downcast_ref::<RpcError>() {
-            Some(rpc) if rpc.code == "stale" => anyhow::anyhow!("{rpc}\n{STALE_HINT}"),
-            _ => e,
-        })?;
+        .map_err(with_hint)?;
     ctx.print(v, |list: Vec<Batch>| {
         list.iter()
             .map(format::submitted_batch)
@@ -681,4 +692,30 @@ fn paths(ctx: &Ctx) -> Result<()> {
         (None, Ok(_)) => eprintln!("note: {UNNAMED_NOTE}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rpc(code: &str, message: &str) -> anyhow::Error {
+        RpcError {
+            code: code.into(),
+            message: message.into(),
+        }
+        .into()
+    }
+
+    #[test]
+    fn errors_get_hints() {
+        assert_eq!(
+            format!("{:#}", with_hint(rpc("not_loaded", "tab 7 is not loaded"))),
+            format!("not_loaded: tab 7 is not loaded\n{LOAD_HINT}")
+        );
+        assert!(format!("{:#}", with_hint(rpc("stale", "1 tab changed"))).ends_with(STALE_HINT));
+        assert_eq!(
+            format!("{:#}", with_hint(rpc("not_found", "no tab 7"))),
+            "not_found: no tab 7"
+        );
+    }
 }

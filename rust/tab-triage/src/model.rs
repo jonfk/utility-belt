@@ -54,6 +54,8 @@ pub struct Tab {
     pub audible: bool,
     pub discarded: bool,
     pub incognito: bool,
+    /// `"unloaded" | "loading" | "complete"`, or None when the browser gave none.
+    pub status: Option<String>,
     pub last_accessed: Option<f64>,
     pub created_at: Option<f64>,
     pub created_at_source: Option<String>,
@@ -78,6 +80,7 @@ impl Default for Tab {
             audible: false,
             discarded: false,
             incognito: false,
+            status: None,
             last_accessed: None,
             created_at: None,
             created_at_source: None,
