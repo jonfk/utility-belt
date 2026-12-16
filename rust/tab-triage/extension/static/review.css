@@ -67,6 +67,11 @@
   box-sizing: border-box;
 }
 
+/* Elements with their own display (lists are flex) still hide. */
+[hidden] {
+  display: none !important;
+}
+
 /* Set on body too: Chrome injects a smaller system font into extension pages' body. */
 html,
 body {
@@ -83,7 +88,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -121,13 +127,15 @@ button.icon {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
+textarea:focus-visible,
 a:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 
 input[type="text"],
-select {
+select,
+textarea {
   border: 1px solid var(--border-strong);
   background: var(--panel);
   border-radius: 6px;
@@ -615,12 +623,18 @@ a.title:hover {
 
 .card-foot {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 8px;
   margin-top: 8px;
 }
+/* One line tall, growing with its content up to about eight lines. */
 .card-foot .note {
   flex: 1 1 auto;
+  resize: none;
+  field-sizing: content;
+  min-height: calc(1.4em + 8px);
+  max-height: calc(8 * 1.4em + 8px);
+  overflow-y: auto;
 }
 .card-foot .accept {
   min-width: 8.5em;
@@ -720,6 +734,7 @@ a.title:hover {
 }
 .note-text {
   font-style: italic;
+  white-space: pre-wrap;
 }
 
 /* ---------------------------------------------------------- legend/toast */

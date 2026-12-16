@@ -1,6 +1,7 @@
 // Review page: the person's view of sessions, proposals and what the agent did.
 import { isGroupLevel, jsonEqual } from "./lib/batches";
 import { folderPaths } from "./lib/bookmarks";
+import { reconcile } from "./lib/reconcile";
 import {
   acceptLabel,
   byWho,
@@ -231,17 +232,21 @@ function renderHeader(): void {
 
   const picker = $<HTMLSelectElement>("#session-picker");
   const viewing = state.session?.id ?? "";
-  picker.replaceChildren(
-    ...(state.sessions.length === 0
-      ? [h("option", { value: "" }, "no sessions")]
-      : state.sessions.map((s) =>
-          h(
-            "option",
-            { value: s.id, selected: s.id === viewing },
-            `${s.title || "Untitled session"} · ${s.id}${s.current ? " (current)" : ` · ${shortAge(s.createdAt, Date.now())}`}`,
-          ),
-        )),
-  );
+  const options: [string, string][] =
+    state.sessions.length === 0
+      ? [["", "no sessions"]]
+      : state.sessions.map((s) => [
+          s.id,
+          `${s.title || "Untitled session"} · ${s.id}${s.current ? " (current)" : ` · ${shortAge(s.createdAt, Date.now())}`}`,
+        ]);
+  // Rebuilt only when it changes, so an open or focused picker is left alone.
+  const optionsKey = JSON.stringify([options, viewing]);
+  if (picker.dataset.key !== optionsKey) {
+    picker.dataset.key = optionsKey;
+    picker.replaceChildren(
+      ...options.map(([value, text]) => h("option", { value, selected: value === viewing && value !== "" }, text)),
+    );
+  }
   picker.disabled = state.sessions.length === 0;
 
   const s = state.session;
@@ -595,14 +600,14 @@ function renderPendingCard(b: Batch): HTMLElement {
   const collapsed = state.collapsedPending.has(b.id);
   const rows = h("ol", { class: "rows", hidden: collapsed });
   b.items.forEach((item, i) => rows.append(renderRow(b, item, i, !groupLevel)));
-  const note = h("input", {
-    type: "text",
+  const note = h("textarea", {
     class: "note",
-    value: d.note,
+    rows: 1,
     placeholder: "Note for the agent (optional)",
     "aria-label": "Note for the agent",
     "data-action": "note",
   });
+  note.value = d.note;
   const card = h(
     "article",
     { class: `card pending${busy ? " busy" : ""}`, "data-batch": b.id, tabindex: -1 },
@@ -736,27 +741,106 @@ function cardFor(b: Batch, kind: "pending" | "applied" | "resolved"): HTMLElemen
   return el;
 }
 
-function sectionHeading(text: string, count: number | null): HTMLElement {
-  return h("h2", {}, text, count !== null ? h("span", { class: "count-pill" }, String(count)) : "");
+/**
+ * A section's fixed parts. They are built once and updated in place: the list
+ * of cards is reconciled, never rebuilt, so a card someone is typing in is
+ * never detached (which would take the focus out of its fields).
+ */
+interface SectionView {
+  heading: HTMLElement;
+  label: Text;
+  pill: HTMLElement;
+  notice: HTMLElement;
+  noticeKey: string | null;
+  list: HTMLElement;
+}
+
+const sectionViews = new Map<string, SectionView>();
+
+function sectionView(id: string, listClass: string): SectionView {
+  let v = sectionViews.get(id);
+  if (!v) {
+    const label = document.createTextNode("");
+    const pill = h("span", { class: "count-pill" });
+    const heading = h("h2", {}, label, pill);
+    const notice = h("div", { class: "notice" });
+    const list = h("div", { class: listClass });
+    $(`#${id}`).replaceChildren(heading, notice, list);
+    v = { heading, label, pill, notice, noticeKey: null, list };
+    sectionViews.set(id, v);
+  }
+  return v;
+}
+
+/** Updates a section in place. `notice` is rebuilt only when its key changes. */
+function updateSection(
+  v: SectionView,
+  heading: { text: string; count: number } | null,
+  notice: { key: string; build: () => Node } | null,
+  cardEls: readonly HTMLElement[],
+): void {
+  v.heading.hidden = heading === null;
+  if (heading) {
+    if (v.label.data !== heading.text) v.label.data = heading.text;
+    const count = String(heading.count);
+    if (v.pill.textContent !== count) v.pill.textContent = count;
+  }
+  const key = notice?.key ?? null;
+  if (v.noticeKey !== key) {
+    v.noticeKey = key;
+    v.notice.replaceChildren(...(notice ? [notice.build()] : []));
+  }
+  v.notice.hidden = notice === null;
+  syncChildren(v.list, cardEls);
+  v.list.hidden = cardEls.length === 0;
+}
+
+/** Reorders `parent`'s children to `desired` in place, never moving the one that holds the focus. */
+function syncChildren(parent: HTMLElement, desired: readonly HTMLElement[]): void {
+  const active = document.activeElement;
+  const keep = active ? (desired.find((n) => n.contains(active)) ?? null) : null;
+  reconcile(
+    [...parent.children] as HTMLElement[],
+    desired,
+    {
+      insertBefore: (node, ref) => parent.insertBefore(node, ref),
+      remove: (node) => node.remove(),
+    },
+    keep,
+  );
+}
+
+function emptyNotice(...lines: Child[]): HTMLElement {
+  return h("div", { class: "empty" }, ...lines.map((l) => (typeof l === "string" ? h("p", {}, l) : l)));
 }
 
 function renderSections(): void {
-  const s = state.session;
-  const pendingEl = $("#pending");
-  const appliedEl = $("#applied");
-  const resolvedEl = $("#resolved");
-
   if (!state.loaded) return;
+  const memo = rememberFocus();
+  renderSectionsInPlace();
+  restoreFocus(memo);
+}
+
+function renderSectionsInPlace(): void {
+  const s = state.session;
+  const pendingView = sectionView("pending", "list");
+  const appliedView = sectionView("applied", "list compact-list");
+  const resolvedView = sectionView("resolved", "list compact-list");
+
   if (!s) {
-    pendingEl.replaceChildren(
-      h(
-        "div",
-        { class: "empty" },
-        h("p", {}, "No session yet. Ask your agent to run tab-triage, or wait for proposals to appear here."),
-      ),
+    updateSection(
+      pendingView,
+      null,
+      {
+        key: "no-session",
+        build: () =>
+          emptyNotice("No session yet. Ask your agent to run tab-triage, or wait for proposals to appear here."),
+      },
+      [],
     );
-    appliedEl.replaceChildren();
-    resolvedEl.replaceChildren();
+    updateSection(appliedView, null, null, []);
+    updateSection(resolvedView, null, null, []);
+    cardCache.clear();
     return;
   }
 
@@ -769,61 +853,52 @@ function renderSections(): void {
     .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt) || idNum(b.id) - idNum(a.id));
 
   const seen = new Set<string>();
-  const mark = (b: Batch) => seen.add(b.id);
+  const cardsOf = (batches: readonly Batch[], kind: "pending" | "applied" | "resolved") =>
+    batches.map((b) => {
+      seen.add(b.id);
+      return cardFor(b, kind);
+    });
 
   if (s.current) {
-    const list = h("div", { class: "list" });
-    for (const b of pending) {
-      mark(b);
-      list.append(cardFor(b, "pending"));
-    }
-    const children: Node[] = [sectionHeading("Pending proposals", pending.length)];
-    if (pending.length === 0) {
-      children.push(
-        h(
-          "div",
-          { class: "empty" },
-          h("p", {}, "Nothing waiting for review. New proposals from your agent appear here as they arrive."),
-          !s.done
-            ? h("p", { class: "muted" }, "When you have finished, press Done (D) so a waiting agent can carry on.")
-            : "",
-        ),
-      );
-    }
-    children.push(list);
-    pendingEl.replaceChildren(...children);
-  } else {
-    pendingEl.replaceChildren(
-      h(
-        "div",
-        { class: "empty" },
-        h(
-          "p",
-          {},
-          `Viewing a past session (${s.title || "Untitled session"}, ${s.id}). It is read-only apart from undo.`,
-        ),
-      ),
+    updateSection(
+      pendingView,
+      { text: "Pending proposals", count: pending.length },
+      pending.length === 0
+        ? {
+            key: `nothing-pending:${s.done}`,
+            build: () =>
+              emptyNotice(
+                "Nothing waiting for review. New proposals from your agent appear here as they arrive.",
+                !s.done &&
+                  h("p", { class: "muted" }, "When you have finished, press Done (D) so a waiting agent can carry on."),
+              ),
+          }
+        : null,
+      cardsOf(pending, "pending"),
     );
+  } else {
+    const text = `Viewing a past session (${s.title || "Untitled session"}, ${s.id}). It is read-only apart from undo.`;
+    updateSection(pendingView, null, { key: `past:${text}`, build: () => emptyNotice(text) }, []);
   }
 
-  const appliedList = h("div", { class: "list compact-list" });
-  for (const b of applied) {
-    mark(b);
-    appliedList.append(cardFor(b, "applied"));
-  }
-  appliedEl.replaceChildren(
-    sectionHeading("Done automatically", applied.length),
-    applied.length ? appliedList : h("p", { class: "empty muted" }, "Nothing was done automatically in this session."),
+  updateSection(
+    appliedView,
+    { text: "Done automatically", count: applied.length },
+    applied.length === 0
+      ? {
+          key: "none",
+          build: () => h("p", { class: "empty muted" }, "Nothing was done automatically in this session."),
+        }
+      : null,
+    cardsOf(applied, "applied"),
   );
-
-  const resolvedList = h("div", { class: "list compact-list" });
-  for (const b of resolved) {
-    mark(b);
-    resolvedList.append(cardFor(b, "resolved"));
-  }
-  resolvedEl.replaceChildren(
-    sectionHeading("Resolved", resolved.length),
-    resolved.length ? resolvedList : h("p", { class: "empty muted" }, "No proposals resolved yet."),
+  updateSection(
+    resolvedView,
+    { text: "Resolved", count: resolved.length },
+    resolved.length === 0
+      ? { key: "none", build: () => h("p", { class: "empty muted" }, "No proposals resolved yet.") }
+      : null,
+    cardsOf(resolved, "resolved"),
   );
 
   for (const c of cards()) c.classList.toggle("focused", c.dataset.batch === state.focusedCard);
@@ -833,6 +908,68 @@ function renderSections(): void {
   for (const id of [...state.drafts.keys()]) {
     const b = s.batches.find((x) => x.id === id);
     if (b && b.status !== "pending") state.drafts.delete(id);
+  }
+}
+
+/** Which control inside a card had the focus, so a rebuilt card can get it back. */
+interface FocusMemo {
+  el: HTMLElement;
+  batch: string;
+  action: string;
+  /** Position among the card's controls with the same `data-action` (and `data-color`). */
+  nth: number;
+  value: string | null;
+  selection: { start: number; end: number; direction: "forward" | "backward" | "none" } | null;
+}
+
+function sameControls(card: ParentNode, el: HTMLElement): HTMLElement[] {
+  let sel = `[data-action="${CSS.escape(el.dataset.action ?? "")}"]`;
+  if (el.dataset.color) sel += `[data-color="${CSS.escape(el.dataset.color)}"]`;
+  return [...card.querySelectorAll<HTMLElement>(sel)];
+}
+
+function isTextControl(el: Element): el is HTMLInputElement | HTMLTextAreaElement {
+  return el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === "text");
+}
+
+function rememberFocus(): FocusMemo | null {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement) || !el.dataset.action) return null;
+  const card = el.closest<HTMLElement>("main .card");
+  if (!card?.dataset.batch) return null;
+  const text = isTextControl(el);
+  return {
+    el,
+    batch: card.dataset.batch,
+    action: el.dataset.action,
+    nth: sameControls(card, el).indexOf(el),
+    value: text ? el.value : null,
+    selection:
+      text && el.selectionStart !== null && el.selectionEnd !== null
+        ? { start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection ?? "none" }
+        : null,
+  };
+}
+
+/**
+ * After a render: if the focused control was replaced (its card was rebuilt),
+ * focuses the same control in the new card with the same text and selection.
+ * Does nothing when the focus stayed, or moved somewhere on purpose.
+ */
+function restoreFocus(m: FocusMemo | null): void {
+  if (!m || document.activeElement === m.el) return;
+  if (document.activeElement && document.activeElement !== document.body) return;
+  let target: HTMLElement | null = m.el.isConnected ? m.el : null;
+  if (!target) {
+    const card = cardById(m.batch);
+    const candidates = card ? sameControls(card, m.el) : [];
+    target = candidates[m.nth] ?? candidates[0] ?? null;
+  }
+  if (!target) return;
+  if (m.value !== null && isTextControl(target) && target.value !== m.value) target.value = m.value;
+  target.focus({ preventScroll: true });
+  if (m.selection && isTextControl(target)) {
+    target.setSelectionRange(m.selection.start, m.selection.end, m.selection.direction);
   }
 }
 
@@ -1017,7 +1154,8 @@ async function resolve(b: Batch, decision: "accept" | "reject"): Promise<void> {
   } finally {
     state.busy.delete(b.id);
     await refresh();
-    if (state.focusedCard) focusCard(state.focusedCard);
+    // Someone may have started typing elsewhere while this was in flight.
+    if (state.focusedCard && !isTyping(document.activeElement)) focusCard(state.focusedCard);
   }
 }
 
@@ -1141,7 +1279,7 @@ function rebuildCard(b: Batch): void {
 }
 
 function onMainInput(e: Event): void {
-  const target = e.target as HTMLInputElement;
+  const target = e.target as HTMLInputElement | HTMLTextAreaElement;
   const card = target.closest<HTMLElement>(".card");
   if (!card) return;
   const b = batchById(card.dataset.batch!);
@@ -1156,7 +1294,7 @@ function onMainInput(e: Event): void {
       if (d.action.type === "bookmark") d.action = { ...d.action, folder: target.value };
       break;
     case "bookmark-close":
-      if (d.action.type === "bookmark") d.action = { ...d.action, close: target.checked };
+      if (d.action.type === "bookmark") d.action = { ...d.action, close: (target as HTMLInputElement).checked };
       break;
     case "group-title":
       if (d.action.type === "group" && !("groupId" in d.action)) d.action = { ...d.action, title: target.value };
@@ -1176,18 +1314,15 @@ function onKeyDown(e: KeyboardEvent): void {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const legend = $("#legend");
   if (isTyping(e.target)) {
-    if (e.key === "Escape") {
-      (e.target as HTMLElement).blur();
-      const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
+    const target = e.target as HTMLElement;
+    // Enter leaves the note like Escape (Shift+Enter is a new line); the note
+    // stays in the draft and goes with whichever decision follows.
+    const leaveNote = e.key === "Enter" && !e.shiftKey && !e.isComposing && target.dataset.action === "note";
+    if (e.key === "Escape" || leaveNote) {
+      target.blur();
+      const card = target.closest<HTMLElement>(".card");
       if (card) focusCard(card.dataset.batch ?? null, false);
       e.preventDefault();
-    } else if (e.key === "Enter" && (e.target as HTMLElement).dataset.action === "note") {
-      const card = (e.target as HTMLElement).closest<HTMLElement>(".card");
-      const b = batchById(card?.dataset.batch ?? null);
-      if (b) {
-        e.preventDefault();
-        void resolve(b, "accept");
-      }
     }
     return;
   }
@@ -1226,8 +1361,11 @@ function onKeyDown(e: KeyboardEvent): void {
       if (b) void resolve(b, "reject");
       break;
     case "n": {
-      const note = cardById(state.focusedCard)?.querySelector<HTMLInputElement>("input.note");
-      if (note) note.focus();
+      const note = cardById(state.focusedCard)?.querySelector<HTMLTextAreaElement>('[data-action="note"]');
+      if (note) {
+        note.focus();
+        note.setSelectionRange(note.value.length, note.value.length);
+      }
       break;
     }
     case "u":
