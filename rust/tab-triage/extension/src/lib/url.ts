@@ -59,12 +59,15 @@ export function duplicateSets(tabs: readonly { id: number; url: string; title: s
   return [...sets.values()].filter((ids) => ids.length > 1);
 }
 
-/** host + path (+ query) for display, without the scheme. */
+/**
+ * host + path (+ query + fragment) for display, without the scheme. The
+ * fragment stays: in a hash-routed app it is what tells two rows apart.
+ */
 export function displayUrl(url: string): { host: string; path: string } {
   try {
     const u = new URL(url);
     if (u.protocol === "http:" || u.protocol === "https:") {
-      return { host: u.host, path: u.pathname + u.search };
+      return { host: u.host, path: u.pathname + u.search + u.hash };
     }
     return { host: u.protocol.replace(/:$/, ""), path: url.slice(u.protocol.length).replace(/^\/\//, "") };
   } catch {

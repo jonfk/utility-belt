@@ -105,7 +105,14 @@ describe("duplicateSets", () => {
 
 describe("displayUrl", () => {
   test("splits host and path", () => {
-    expect(displayUrl("https://example.com/a/b?c=1#d")).toEqual({ host: "example.com", path: "/a/b?c=1" });
+    expect(displayUrl("https://example.com/a/b?c=1")).toEqual({ host: "example.com", path: "/a/b?c=1" });
     expect(displayUrl("chrome://extensions/")).toEqual({ host: "chrome", path: "extensions/" });
+  });
+  test("keeps the fragment, which names the page in a hash-routed app", () => {
+    expect(displayUrl("https://deploy.example.com/#/applications/alpha")).toEqual({
+      host: "deploy.example.com",
+      path: "/#/applications/alpha",
+    });
+    expect(displayUrl("https://example.com/a/b?c=1#d")).toEqual({ host: "example.com", path: "/a/b?c=1#d" });
   });
 });
