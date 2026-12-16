@@ -49,7 +49,7 @@ export function staleMessage(
 ): string | null {
   if (!expect) return null;
   if (expect.browserRun !== undefined && expect.browserRun !== browserRun) {
-    return "the browser restarted since the snapshot, so its tab ids may now name other tabs";
+    return "the browser restarted or the extension was reloaded since the snapshot, so its tab ids may now name other tabs";
   }
   const changed: string[] = [];
   for (const [id, now] of currentUrls) {

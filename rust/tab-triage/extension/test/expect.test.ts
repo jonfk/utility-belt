@@ -48,8 +48,10 @@ describe("staleMessage", () => {
   test("tabs without an expected url are not checked", () => {
     expect(staleMessage({ urls: { "999": "https://elsewhere/" } }, "r1", now)).toBeNull();
   });
-  test("another browser run is stale", () => {
-    expect(staleMessage({ browserRun: "r0", urls: {} }, "r1", now)).toContain("browser restarted");
+  test("another browser run is stale: a browser restart or an extension reload", () => {
+    expect(staleMessage({ browserRun: "r0", urls: {} }, "r1", now)).toBe(
+      "the browser restarted or the extension was reloaded since the snapshot, so its tab ids may now name other tabs",
+    );
   });
   test("a navigated tab is stale and listed", () => {
     const msg = staleMessage(

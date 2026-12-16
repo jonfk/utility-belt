@@ -238,7 +238,7 @@ See "Naming an instance".
 ```json
 {
   "capturedAt": 1797430000000,
-  "browserRun": "<random id, new each time the browser starts>",
+  "browserRun": "<random id, new each time the browser starts or the extension is reloaded>",
   "windows": [{"id": 1, "focused": true, "state": "normal", "type": "normal", "incognito": false, "tabCount": 120}],
   "groups": [{"id": 12, "windowId": 1, "title": "Terraform", "color": "blue", "collapsed": false, "tabCount": 9}],
   "tabs": [Tab],

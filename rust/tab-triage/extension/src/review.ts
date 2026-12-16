@@ -307,7 +307,7 @@ function renderLinkBanner(conn: ConnectionRecord["state"]): void {
       h("strong", {}, "The pairing secret does not match "),
       "the running tab-triage, so this extension will not talk to it. Run ",
       code("tab-triage setup"),
-      ", then reload the extension on the extensions page.",
+      "; the extension reads the new pairing by itself and reconnects within about half a minute.",
     );
   } else {
     banner.replaceChildren();

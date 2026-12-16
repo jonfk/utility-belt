@@ -42,5 +42,6 @@ test("outcomeLabel flags changed tabs", () => {
 test("connectionLabel: no daemon reads as normal", () => {
   expect(connectionLabel("daemon_not_running").label).toBe("no agent connected right now; reviewing works without one");
   expect(connectionLabel("not_paired").title).toMatch(/tab-triage setup/);
-  expect(connectionLabel("auth_failed").title).toMatch(/tab-triage setup.*reload the extension/);
+  expect(connectionLabel("auth_failed").title).toMatch(/tab-triage setup.*reconnects by itself/);
+  expect(connectionLabel("auth_failed").title).not.toMatch(/reload/);
 });

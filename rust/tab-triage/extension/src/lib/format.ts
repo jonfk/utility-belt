@@ -126,7 +126,8 @@ export function connectionLabel(state: ConnectionState): { label: string; title:
     case "auth_failed":
       return {
         label: "pairing mismatch",
-        title: "The pairing secret does not match. Run tab-triage setup, then reload the extension.",
+        title:
+          "The pairing secret does not match. Run tab-triage setup; the extension reconnects by itself within about half a minute.",
       };
   }
 }
