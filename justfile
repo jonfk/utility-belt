@@ -10,6 +10,10 @@ install-git-worktree-utils:
 install-prune-openapi:
     cd python/prune-openapi && uv tool install --reinstall .
 
+# Install pick-path using uv
+install-pick-path:
+    cd python/pick-path && uv tool install --reinstall .
+
 # Install pi-docker using uv
 install-pi-docker:
     cd python/pi-docker && uv tool install --reinstall .

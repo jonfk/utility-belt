@@ -12,6 +12,7 @@ UTILITY_BELT_PROGRAMS=(
   git-worktree-utils
   organize-files-into-dirs-by-date
   pi-docker
+  pick-path
   prune-openapi
   start-ssh-proxy
   sync-github-keys
