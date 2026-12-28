@@ -5,13 +5,17 @@ A Firefox and Chrome extension that downloads videos from web pages while preser
 ## Features
 
 - Adds **Trigger Vid DL** to the page and video context menus
-- Finds a `<video>` within the page's `#player_el` element
-- Uses `currentSrc`, `src`, or the first `<source>` element
-- Generates a sanitized filename from the page title in Firefox
-- Opens Chrome's Save As dialog in the last-used download directory
-- Recognizes common video file extensions
-- Uses the active browser profile's authentication cookies
+- Searches every frame (including cross-origin embeds) for a `<video>` element
+- Checks `currentSrc`, `src`, and all `<source>` elements
+- Prefers a playing, visible, non-`blob:` video when several are present
+- Shows an in-page chooser when multiple downloadable videos are found, with filename, quality/resolution, format, duration, playing state, and file size when the server reports `Content-Length`
+- Generates a sanitized filename from the top-level page title in both Firefox and Chrome
+- Opens the browser's Save As dialog
+- Uses a recognized URL extension first, then a known media `Content-Type`, and finally `.mp4`
+- Uses the active browser profile's authentication cookies for downloads
 - Preserves the Firefox Container cookie store when applicable
+
+On players that only attach the video URL after playback starts (such as embedded players on `tscult.com`), press play on the video first, then invoke **Trigger Vid DL**.
 
 The source must be a directly downloadable URL. DRM-protected media and `blob:` URLs are not supported, and downloading an HLS playlist (`.m3u8`) does not combine its segments.
 
@@ -73,12 +77,17 @@ The ZIP is intended for Chrome Web Store submission or distribution workflows; C
 
 ## Usage
 
-1. Navigate to a page containing a video under `#player_el`.
+1. Navigate to a page containing a video. If the player needs a play click to load its `<video>` URL, press play first and wait for the video to start.
 2. Right-click the page or video.
 3. Select **Trigger Vid DL**.
-4. Choose the destination in the Save As dialog.
+4. If the chooser appears, select a video.
+5. Choose the destination in the Save As dialog.
 
-Firefox pre-fills the sanitized page-title filename and remembers the last directory used by this extension. Chrome also remembers the last directory, but its extension API cannot combine that behavior with an extension-supplied filename. Chrome therefore derives the initial filename from the video's URL or response headers.
+The extension sends cookie-free `HEAD` requests to check file sizes in the chooser and identify unknown formats. If a server requires authentication or rejects `HEAD`, the size may be missing. The download still uses your browser session.
+
+Both browsers pre-fill the sanitized page-title filename. In Chrome, supplying a filename resets the Save As dialog to the default Downloads directory instead of remembering the last-used directory.
+
+If no playable video is found, the extension logs a warning to its background console (for example, when the player has not started yet or only exposes a `blob:` URL).
 
 ## Permissions
 
@@ -86,4 +95,5 @@ Firefox pre-fills the sanitized page-title filename and remembers the last direc
 - `downloads`: start the download
 - `scripting`: inspect the page DOM after the user invokes the action
 - `activeTab`: grant access to the selected tab
+- `host_permissions` (`<all_urls>`): inspect video elements inside cross-origin iframes such as embedded players
 - `cookies` (Firefox only): associate downloads with Firefox Container cookie stores
