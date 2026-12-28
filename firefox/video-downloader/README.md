@@ -6,13 +6,13 @@ A Firefox and Chrome extension that downloads videos from web pages while preser
 
 - Adds **Trigger Vid DL** to the page and video context menus
 - Searches every frame (including cross-origin embeds) for a `<video>` element
-- Uses `currentSrc`, `src`, or the first `<source>` element
+- Checks `currentSrc`, `src`, and all `<source>` elements
 - Prefers a playing, visible, non-`blob:` video when several are present
 - Shows an in-page chooser when multiple downloadable videos are found, with filename, quality/resolution, format, duration, playing state, and file size when the server reports `Content-Length`
 - Generates a sanitized filename from the top-level page title in both Firefox and Chrome
 - Opens the browser's Save As dialog
-- Recognizes common video file extensions
-- Uses the active browser profile's authentication cookies
+- Uses a recognized URL extension first, then a known media `Content-Type`, and finally `.mp4`
+- Uses the active browser profile's authentication cookies for downloads
 - Preserves the Firefox Container cookie store when applicable
 
 On players that only attach the video URL after playback starts (such as embedded players on `tscult.com`), press play on the video first, then invoke **Trigger Vid DL**.
@@ -80,7 +80,10 @@ The ZIP is intended for Chrome Web Store submission or distribution workflows; C
 1. Navigate to a page containing a video. If the player needs a play click to load its `<video>` URL, press play first and wait for the video to start.
 2. Right-click the page or video.
 3. Select **Trigger Vid DL**.
-4. Choose the destination in the Save As dialog.
+4. If the chooser appears, select a video.
+5. Choose the destination in the Save As dialog.
+
+The extension sends cookie-free `HEAD` requests to check file sizes in the chooser and identify unknown formats. If a server requires authentication or rejects `HEAD`, the size may be missing. The download still uses your browser session.
 
 Both browsers pre-fill the sanitized page-title filename. In Chrome, supplying a filename resets the Save As dialog to the default Downloads directory instead of remembering the last-used directory.
 

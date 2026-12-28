@@ -17,6 +17,23 @@ const VALID_VIDEO_EXTENSIONS = [
   "m3u8",
 ];
 
+const VIDEO_MIME_EXTENSIONS = new Map([
+  ["video/mp4", "mp4"],
+  ["video/webm", "webm"],
+  ["video/quicktime", "mov"],
+  ["video/x-msvideo", "avi"],
+  ["video/x-matroska", "mkv"],
+  ["video/x-flv", "flv"],
+  ["video/x-ms-wmv", "wmv"],
+  ["video/x-m4v", "m4v"],
+  ["video/mpeg", "mpeg"],
+  ["video/ogg", "ogv"],
+  ["video/3gpp", "3gp"],
+  ["video/mp2t", "ts"],
+  ["application/vnd.apple.mpegurl", "m3u8"],
+  ["application/x-mpegurl", "m3u8"],
+]);
+
 function sanitizeFilenamePart(s) {
   return (
     (s || "video")
@@ -35,23 +52,24 @@ function sanitizeFilenamePart(s) {
 }
 
 function extensionFromUrl(url) {
-  let ext = "mp4";
   try {
     const match = new URL(url).pathname.match(/\.([a-z0-9]+)\/*$/i);
-    if (match) ext = match[1].toLowerCase();
+    const ext = match?.[1].toLowerCase();
+    return VALID_VIDEO_EXTENSIONS.includes(ext) ? ext : null;
   } catch {
-    // Keep the mp4 fallback for unparseable URLs.
+    return null;
   }
-  if (ext.length > 6 || !VALID_VIDEO_EXTENSIONS.includes(ext)) {
-    ext = "mp4";
-  }
-  return ext;
 }
 
-function buildFilename(title, url, suffix = "") {
+function extensionFromContentType(contentType) {
+  const mime = contentType?.split(";", 1)[0].trim().toLowerCase();
+  return VIDEO_MIME_EXTENSIONS.get(mime) ?? "mp4";
+}
+
+function buildFilename(title, ext, suffix = "") {
   const base = sanitizeFilenamePart(title);
   const cleanSuffix = suffix ? sanitizeFilenamePart(suffix).slice(0, 40) : "";
-  return `${cleanSuffix ? `${base} - ${cleanSuffix}` : base}.${extensionFromUrl(url)}`;
+  return `${cleanSuffix ? `${base} - ${cleanSuffix}` : base}.${ext}`;
 }
 
 function qualityFromUrl(url) {
@@ -127,22 +145,11 @@ async function extractVideosFromFrame() {
 
     for (const video of collectVideos()) {
       const rect = video.getBoundingClientRect();
-      const base = {
-        playing: !video.paused && !video.ended && video.readyState > 0,
-        visible: isVisible(video),
-        area: Math.max(0, rect.width * rect.height),
-        width: Number.isFinite(video.videoWidth) && video.videoWidth > 0 ? video.videoWidth : null,
-        height: Number.isFinite(video.videoHeight) && video.videoHeight > 0 ? video.videoHeight : null,
-        duration:
-          Number.isFinite(video.duration) && video.duration > 0
-            ? Math.round(video.duration)
-            : null,
-        label: "",
-      };
+      const visible = isVisible(video);
+      const currentSrc = video.currentSrc;
 
       const rawSources = [];
-      if (video.currentSrc) rawSources.push({ raw: video.currentSrc, label: "" });
-      if (video.src) rawSources.push({ raw: video.src, label: "" });
+      if (currentSrc) rawSources.push({ raw: currentSrc, label: "" });
       const attr = video.getAttribute("src");
       if (attr) rawSources.push({ raw: attr, label: "" });
       for (const source of video.querySelectorAll("source[src]")) {
@@ -160,7 +167,7 @@ async function extractVideosFromFrame() {
       for (const { raw, label } of rawSources) {
         let abs;
         try {
-          abs = new URL(raw, location.href).href;
+          abs = new URL(raw, document.baseURI).href;
         } catch {
           continue;
         }
@@ -170,7 +177,21 @@ async function extractVideosFromFrame() {
         }
         if (!/^https?:/i.test(abs)) continue;
 
-        const candidate = { url: abs, ...base, label };
+        // The player only reports media properties for its selected resource.
+        const current = abs === currentSrc;
+        const candidate = {
+          url: abs,
+          label,
+          visible,
+          area: Math.max(0, rect.width * rect.height),
+          playing: current && !video.paused && !video.ended && video.readyState > 0,
+          width: current && video.videoWidth > 0 ? video.videoWidth : null,
+          height: current && video.videoHeight > 0 ? video.videoHeight : null,
+          duration:
+            current && Number.isFinite(video.duration) && video.duration > 0
+              ? Math.round(video.duration)
+              : null,
+        };
         const existing = byUrl.get(abs);
         if (!existing) {
           byUrl.set(abs, candidate);
@@ -220,7 +241,7 @@ async function getRemoteInfo(url) {
   try {
     const response = await fetch(url, {
       method: "HEAD",
-      credentials: "include",
+      credentials: "omit",
       signal: controller?.signal,
     });
     if (!response.ok) return { size: null, contentType: null };
@@ -498,42 +519,44 @@ extensionApi.contextMenus.onClicked.addListener(async (info, tab) => {
     }
 
     const pageTitle = tab.title || topFrameTitle || "video";
-
-    if (candidates.length === 1) {
-      const candidate = candidates[0];
-      await startDownload(
-        candidate.url,
-        buildFilename(pageTitle, candidate.url),
-        tab,
-      );
-      return;
-    }
-
     const enriched = await Promise.all(
       candidates.map(async (candidate) => {
-        const remote = await getRemoteInfo(candidate.url);
-        return { ...candidate, ...remote };
+        const ext = extensionFromUrl(candidate.url);
+        // Only the chooser needs sizes. Skip HEAD for a known single format.
+        const remote = candidates.length > 1 || !ext
+          ? await getRemoteInfo(candidate.url)
+          : null;
+        return {
+          ...candidate,
+          ext: ext ?? extensionFromContentType(remote?.contentType),
+          size: remote?.size,
+        };
       }),
     );
+
+    if (enriched.length === 1) {
+      const { url, ext } = enriched[0];
+      await startDownload(url, buildFilename(pageTitle, ext), tab);
+      return;
+    }
 
     const usedNames = new Map();
     const chooserCandidates = enriched.map((candidate) => {
       const quality = filenameQuality(candidate);
-      let filename = buildFilename(pageTitle, candidate.url, quality);
+      const { ext } = candidate;
+      let filename = buildFilename(pageTitle, ext, quality);
       const count = usedNames.get(filename) || 0;
       usedNames.set(filename, count + 1);
       if (count > 0) {
-        const ext = extensionFromUrl(candidate.url);
         filename = `${filename.slice(0, -(ext.length + 1))} (${count + 1}).${ext}`;
       }
       return {
         url: candidate.url,
         filename,
         quality: displayQuality(candidate),
-        format: extensionFromUrl(candidate.url).toUpperCase(),
+        format: ext.toUpperCase(),
         duration: candidate.duration,
         size: candidate.size,
-        contentType: candidate.contentType,
         playing: Boolean(candidate.playing),
       };
     });
