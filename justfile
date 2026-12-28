@@ -78,6 +78,11 @@ install-ghostty-session-manager:
 install-classdojo-dl:
     cargo install --path rust/classdojo-dl --locked --force
 
+# Install tab-triage: builds the extension, then the binary that embeds it. Run `tab-triage setup` afterwards.
+install-tab-triage:
+    cd rust/tab-triage/extension && pnpm install --frozen-lockfile && pnpm run build
+    cargo install --path rust/tab-triage --locked --force
+
 # Install codex-commit using cargo and install runtime assets
 install-codex-commit:
     cargo install --path rust/codex-commit --locked --force

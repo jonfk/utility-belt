@@ -1,0 +1,46 @@
+{
+  "capturedAt": 1797430000000,
+  "browserRun": "run-1",
+  "windows": [
+    {"id": 1, "focused": true, "state": "normal", "type": "normal", "incognito": false, "tabCount": 4},
+    {"id": 2, "focused": false, "state": "minimized", "type": "normal", "incognito": false, "tabCount": 1}
+  ],
+  "groups": [
+    {"id": 12, "windowId": 1, "title": "Terraform", "color": "blue", "collapsed": true, "tabCount": 2}
+  ],
+  "tabs": [
+    {"id": 201, "windowId": 2, "index": 0, "groupId": -1, "url": "https://rust-lang.org", "title": "Rust",
+     "pinned": false, "active": false, "audible": true, "muted": false, "discarded": false, "frozen": false,
+     "incognito": false, "status": "complete", "lastAccessed": null, "openerTabId": null,
+     "createdAt": 1760623600000, "createdAtSource": "ledger", "openedFromUrl": null, "openedFromTitle": null,
+     "activations": 0, "firstVisit": null, "visitCount": null},
+    {"id": 103, "windowId": 1, "index": 2, "groupId": -1, "url": "https://example.com/a",
+     "title": "A very long title that keeps going and going past the eighty character limit of the tab line",
+     "pinned": false, "active": false, "audible": false, "muted": false, "discarded": false, "frozen": false,
+     "incognito": false, "status": "complete", "lastAccessed": null, "openerTabId": null,
+     "createdAt": null, "createdAtSource": null, "openedFromUrl": null, "openedFromTitle": null,
+     "activations": 0, "firstVisit": null, "visitCount": null},
+    {"id": 101, "windowId": 1, "index": 0, "groupId": 12, "url": "https://developer.hashicorp.com/terraform",
+     "title": "Terraform docs", "pinned": true, "active": false, "audible": false, "muted": false,
+     "discarded": true, "frozen": false, "incognito": false, "status": "unloaded",
+     "lastAccessed": 1796393199999.75, "openerTabId": 77,
+     "createdAt": 1794492400000, "createdAtSource": "history",
+     "openedFromUrl": "https://www.google.com/search?q=terraform", "openedFromTitle": "Google Search",
+     "activations": 3, "firstVisit": 1794492400000, "visitCount": 5,
+     "bookmarkedIn": ["Other Bookmarks/Infra", "Bookmarks Bar"]},
+    {"id": 102, "windowId": 1, "index": 1, "groupId": 12, "url": "https://example.com/a#x",
+     "title": "A very long title that keeps going and going past the eighty character limit of the tab line",
+     "pinned": false, "active": true, "audible": false, "muted": false, "discarded": false, "frozen": false,
+     "incognito": false, "status": "complete", "lastAccessed": 1797429700000, "openerTabId": null,
+     "createdAt": 1797419200000, "createdAtSource": "ledger", "openedFromUrl": null, "openedFromTitle": null,
+     "activations": 1, "firstVisit": null, "visitCount": null},
+    {"id": 104, "windowId": 1, "index": 3, "groupId": -1, "url": "https://example.com/reports", "title": "Reports",
+     "pinned": false, "active": false, "audible": false, "muted": false, "discarded": false, "frozen": false,
+     "incognito": false, "status": "unloaded", "lastAccessed": null, "openerTabId": null,
+     "createdAt": null, "createdAtSource": null, "openedFromUrl": null, "openedFromTitle": null,
+     "activations": 0, "firstVisit": null, "visitCount": null}
+  ],
+  "duplicates": [[102, 103]],
+  "session": {"id": "s3", "title": "Morning triage", "createdAt": 1797422800000, "endedAt": null, "current": true,
+              "counts": {"applied": 4, "pending": 2, "accepted": 0, "rejected": 0, "expired": 0, "withdrawn": 0, "undone": 0}}
+}
