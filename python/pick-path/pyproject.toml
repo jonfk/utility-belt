@@ -1,0 +1,10 @@
+[project]
+name = "pick-path"
+version = "0.1.0"
+description = "Fuzzy-find files and directories and copy their absolute paths"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+pick-path = "main:main"
